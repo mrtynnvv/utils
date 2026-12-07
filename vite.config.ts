@@ -15,10 +15,15 @@ const pages = readdirSync(root, { withFileTypes: true })
   .map((entry) => entry.name)
 
 function pageRoutes(dev: boolean): Connect.NextHandleFunction {
-  return (req, _res, next) => {
+  return (req, res, next) => {
     const url = new URL(req.url || '/', 'http://localhost')
     const slug = url.pathname.slice(1).replace(/\/$/, '')
     if (pages.includes(slug)) {
+      if (!dev && url.pathname.endsWith('/')) {
+        res.writeHead(302, { Location: '../' + slug + url.search })
+        res.end()
+        return
+      }
       req.url =
         (dev ? '/' + slug + '/index.html' : '/' + slug + '.html') + url.search
     }
@@ -28,6 +33,13 @@ function pageRoutes(dev: boolean): Connect.NextHandleFunction {
 
 export default defineConfig({
   root,
+  base: './',
+  experimental: {
+    renderBuiltUrl(filename, { hostType }) {
+      // The utility-pages plugin publishes every HTML file at the same depth.
+      if (hostType === 'html') return './' + filename
+    },
+  },
   appType: 'mpa',
   envDir: project,
   server: {
