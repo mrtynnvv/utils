@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { annualMileage, mileagePeriod, mileageSeries, type MileagePoint, type MileageScale } from './mileage'
+import {
+  IDEAL_ANNUAL_KM, MAX_ANNUAL_KM, annualMileage, mileagePeriod, mileageSeries,
+  type MileagePoint, type MileageScale,
+} from './mileage'
 
 const props = defineProps<{ points: MileagePoint[]; today: string }>()
 const readings = computed(() => [...props.points].sort((a, b) => a.date.localeCompare(b.date)))
@@ -28,18 +31,25 @@ const range = computed(() => {
 const firstPeriod = computed(() => mileagePeriod(range.value.start, scale.value.type))
 const periodCount = computed(() => mileagePeriod(range.value.end, scale.value.type) - firstPeriod.value + 1)
 const entries = computed(() => mileageSeries(readings.value, scale.value.type, range.value.start, range.value.end))
+const targets = [
+  { key: 'ideal', label: 'Идеал', annual: IDEAL_ANNUAL_KM },
+  { key: 'maximum', label: 'Максимум', annual: MAX_ANNUAL_KM },
+]
 const halfScale = computed(() => {
-  const halfPeak = Math.max(1, ...entries.value.map(({ annual }) => annual / 2))
+  const halfPeak = Math.max(MAX_ANNUAL_KM, ...entries.value.map(({ annual }) => annual)) / 2
   const unit = 10 ** Math.floor(Math.log10(halfPeak))
   return Math.ceil(halfPeak / unit) * unit
 })
 function position(period: number) {
   return (period - firstPeriod.value + 0.5) / periodCount.value * 100 + '%'
 }
+function annualPosition(annual: number) {
+  return (1 - annual / (halfScale.value * 2)) * 100 + '%'
+}
 const markers = computed(() => entries.value.map(({ period, date, annual }) => ({
   date,
   x: position(period),
-  y: (1 - annual / (halfScale.value * 2)) * 100 + '%',
+  y: annualPosition(annual),
 })))
 
 const monthNames = ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек']
@@ -88,7 +98,7 @@ watch(zoom, () => {
     <div class="caption" aria-live="polite">
       {{ scale.label }} · {{ shortDate.format(new Date(range.start)) }} – {{ shortDate.format(new Date(range.end)) }}
     </div>
-    <div v-if="entries.length" class="graph">
+    <div class="graph">
       <span class="unit" aria-hidden="true">км/год</span>
       <div class="scale" aria-hidden="true">
         <span>{{ km.format(halfScale * 2) }}</span>
@@ -105,8 +115,18 @@ watch(zoom, () => {
         <div class="timeline" :style="{ width: plotWidth }" aria-hidden="true">
           <svg class="plot" focusable="false">
             <line
+              v-for="target in targets"
+              :key="target.key"
+              class="guide"
+              :class="target.key"
+              x1="0%" x2="100%"
+              :y1="annualPosition(target.annual)"
+              :y2="annualPosition(target.annual)"
+            />
+            <line
               v-for="(point, index) in markers.slice(1)"
               :key="point.date"
+              class="series"
               :x1="markers[index]!.x"
               :y1="markers[index]!.y"
               :x2="point.x"
@@ -125,7 +145,15 @@ watch(zoom, () => {
         </div>
       </div>
     </div>
-    <div v-else class="caption">За этот период нет замеров.</div>
+    <div class="legend">
+      <span v-for="target in targets" :key="target.key">
+        <svg width="24" height="6" aria-hidden="true" focusable="false">
+          <line class="guide" :class="target.key" x1="0" x2="24" y1="3" y2="3" />
+        </svg>
+        {{ target.label }} {{ km.format(target.annual) }} км/год
+      </span>
+    </div>
+    <div v-if="!entries.length" class="caption">За этот период нет замеров.</div>
 
     <details>
       <summary>Значения по датам</summary>
@@ -228,12 +256,35 @@ h2 {
   overflow: visible;
   width: 100%;
 }
-.plot line {
+.series {
   stroke: currentColor;
   stroke-width: 2;
 }
+.guide {
+  stroke-width: 1.5;
+}
+.ideal {
+  stroke: #287342;
+  stroke-dasharray: 8 4;
+}
+.maximum {
+  stroke: #b33232;
+  stroke-dasharray: 2 3;
+}
 .plot circle {
   fill: currentColor;
+}
+.legend {
+  color: #444;
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 12px;
+  gap: 4px 16px;
+}
+.legend span {
+  align-items: center;
+  display: inline-flex;
+  gap: 5px;
 }
 .ticks {
   font-size: 11px;

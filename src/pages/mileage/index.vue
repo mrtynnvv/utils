@@ -1,19 +1,19 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import MileageChart from './MileageChart.vue'
-import { annualMileage, elapsedDaysSincePurchase, mileageDate, type MileagePoint } from './mileage'
+import { IDEAL_ANNUAL_KM, MAX_ANNUAL_KM, annualMileage, elapsedDaysSincePurchase, mileageDate, type MileagePoint } from './mileage'
 
 const SERVICE_APPOINTMENT_LEAD_KM = 500
-const IDEAL_ANNUAL_KM = 33333
 const BASE_ODOM = 0
 const apiUrl = import.meta.env.VITE_MILEAGE_API_URL || '/api/mileage'
 
 interface MileageState {
   points: MileagePoint[]
   nextServiceOdometer: number
+  nextServiceDate: string | null
 }
 
-type Action = 'load' | 'odometer' | 'nextServiceOdometer'
+type Action = 'load' | 'odometer' | 'service'
 
 const saved = shallowRef<MileageState>()
 const points = computed(() => saved.value?.points ?? [])
@@ -23,6 +23,11 @@ const serviceDraft = ref<number | ''>()
 const serviceOdometer = computed({
   get: () => serviceDraft.value ?? saved.value?.nextServiceOdometer ?? '',
   set: (value: number | '') => { serviceDraft.value = value },
+})
+const dateDraft = ref<string>()
+const serviceDate = computed({
+  get: () => dateDraft.value ?? saved.value?.nextServiceDate ?? '',
+  set: (value: string) => { dateDraft.value = value },
 })
 
 const now = ref(new Date())
@@ -39,15 +44,21 @@ let timerId: number | undefined
 const canSaveReading = computed(() =>
   typeof odometer.value === 'number' && Number.isSafeInteger(odometer.value) && odometer.value >= 0,
 )
-const canSaveService = computed(() =>
-  typeof serviceOdometer.value === 'number' && Number.isSafeInteger(serviceOdometer.value) &&
-  serviceOdometer.value > 0 && serviceOdometer.value !== saved.value?.nextServiceOdometer,
-)
+const serviceChanges = computed(() => {
+  const changes: Partial<Pick<MileageState, 'nextServiceOdometer' | 'nextServiceDate'>> = {}
+  const km = serviceOdometer.value
+  if (!saved.value || typeof km !== 'number' || !Number.isSafeInteger(km) || km <= 0) return changes
+  if (km !== saved.value.nextServiceOdometer) changes.nextServiceOdometer = km
+  const deadline = serviceDate.value || null
+  if (deadline !== (saved.value.nextServiceDate ?? null)) changes.nextServiceDate = deadline
+  return changes
+})
+const canSaveService = computed(() => Object.keys(serviceChanges.value).length > 0)
 
 async function sync(action: Action) {
   if (pending.value) return
   if (action === 'odometer' && (!saved.value || !canSaveReading.value)) return
-  if (action === 'nextServiceOdometer' && (!saved.value || !canSaveService.value)) return
+  if (action === 'service' && !canSaveService.value) return
 
   pending.value = action
   error.value = ''
@@ -61,9 +72,9 @@ async function sync(action: Action) {
     const response = await fetch(apiUrl, {
       method: loading ? 'GET' : 'PUT',
       headers: loading ? undefined : { 'Content-Type': 'application/json' },
-      body: loading ? undefined : JSON.stringify({
-        [action]: action === 'odometer' ? odometer.value : serviceOdometer.value,
-      }),
+      body: loading ? undefined : JSON.stringify(
+        action === 'odometer' ? { odometer: odometer.value } : serviceChanges.value,
+      ),
       signal: controller.signal,
     })
     if (!response.ok) {
@@ -79,9 +90,10 @@ async function sync(action: Action) {
     if (action === 'odometer') {
       odometer.value = ''
       confirmation.value = 'Показание сохранено.'
-    } else if (action === 'nextServiceOdometer') {
+    } else if (action === 'service') {
       serviceDraft.value = undefined
-      confirmation.value = 'Пробег следующего ТО сохранён.'
+      dateDraft.value = undefined
+      confirmation.value = 'Следующее ТО сохранено.'
     }
   } catch {
     error.value = failure
@@ -126,8 +138,8 @@ const idealRestDays = computed<number>(() => {
 })
 
 const idealDiffLabel = computed<string>(() => {
-  if (idealDiffKm.value > 0) return 'Перепробег'
-  if (idealDiffKm.value < 0) return 'Недопробег'
+  if (idealDiffKm.value > 0) return 'Выше плана'
+  if (idealDiffKm.value < 0) return 'Ниже плана'
   return 'Идёшь ровно по плану'
 })
 
@@ -148,13 +160,23 @@ function forecastDateByKmLeft(kmLeft: number): Date | null {
 }
 
 function forecastDateText(targetOdom: number | '' | null): string {
-  if (targetOdom === '' || targetOdom === null || !reading.value) return '—'
-  const kmLeft = targetOdom - reading.value.odometer
+  const kmLeft = typeof targetOdom === 'number' && reading.value
+    ? targetOdom - reading.value.odometer
+    : null
+  let forecast: Date | null = null
+  if (kmLeft !== null) {
+    forecast = kmLeft <= 0 ? new Date(readingDate.value) : forecastDateByKmLeft(kmLeft)
+  }
+  if (serviceDate.value) {
+    const deadline = new Date(serviceDate.value)
+    if (Number.isFinite(deadline.getTime()) && (!forecast || deadline <= forecast)) {
+      return fmtDate(deadline) + (serviceDate.value < today.value ? ' · срок прошёл' : '')
+    }
+  }
+  if (kmLeft === null) return '—'
   if (kmLeft < 0) return 'уже пройдено'
   if (kmLeft === 0) return readingDate.value === today.value ? 'сегодня' : fmtDate(new Date(readingDate.value))
-
-  const date = forecastDateByKmLeft(kmLeft)
-  return date ? fmtDate(date) : 'недостаточно данных'
+  return forecast ? fmtDate(forecast) : 'недостаточно данных'
 }
 
 function fmt(n: number): string {
@@ -209,7 +231,7 @@ function fmtDate(d: Date): string {
         </p>
       </form>
 
-      <form class="fields" @submit.prevent="sync('nextServiceOdometer')" @input="confirmation = ''">
+      <form class="fields" @submit.prevent="sync('service')" @input="confirmation = ''">
         <label class="field">
           <span class="label">Пробег следующего ТО, км</span>
           <input
@@ -219,11 +241,21 @@ function fmtDate(d: Date): string {
             inputmode="numeric"
             min="1"
             required
-            :readonly="pending === 'nextServiceOdometer'"
+            :readonly="pending === 'service'"
+          />
+        </label>
+        <label class="field">
+          <span class="label">Крайняя дата следующего ТО</span>
+          <input
+            v-model="serviceDate"
+            class="input"
+            type="date"
+            max="9999-12-31"
+            :readonly="pending === 'service'"
           />
         </label>
         <button class="save" type="submit" :disabled="!!pending || !saved || !canSaveService">
-          {{ pending === 'nextServiceOdometer' ? 'Сохранение…' : 'Сохранить ТО' }}
+          {{ pending === 'service' ? 'Сохранение…' : 'Сохранить ТО' }}
         </button>
       </form>
       <p class="feedback" :class="{ warn: error }" role="status">
@@ -240,8 +272,9 @@ function fmtDate(d: Date): string {
           Идеал: {{ fmt(IDEAL_ANNUAL_KM) }} км/год ({{ fmt(idealPerMonth) }} км/мес,
           {{ fmt1(idealPerDay) }} км/день)
         </div>
+        <div>Максимум: {{ fmt(MAX_ANNUAL_KM) }} км/год</div>
         <div>По плану на {{ readingDate === today ? 'сегодня' : fmtDate(new Date(readingDate)) }}: {{ fmt(idealOdom) }} км</div>
-        <div :class="{ warn: idealDiffKm > 0 }">
+        <div :class="{ warn: annualized > MAX_ANNUAL_KM }">
           {{ idealDiffLabel }}<template v-if="idealDiffKm !== 0">: {{ fmt(idealDiffAbsKm) }} км</template>
           <template v-if="idealRestDays > 0"> (не ездить {{ idealRestDays }} дней)</template>
         </div>
@@ -259,13 +292,13 @@ function fmtDate(d: Date): string {
         <div class="date-row">
           <div class="date-label">Планируемая дата посещения ДЦ</div>
           <div class="date-value">{{ plannedVisitDate }}</div>
-          <div class="date-note">на пробеге {{ appointmentOdometer === null ? '—' : fmt(appointmentOdometer) }} км</div>
+          <div class="date-note">Рекомендуемый пробег: {{ appointmentOdometer === null ? '—' : fmt(appointmentOdometer) }} км</div>
         </div>
 
         <div class="date-row date-row_danger">
-          <div class="date-label">Крайняя планируемая дата</div>
+          <div class="date-label">Крайняя дата ТО</div>
           <div class="date-value">{{ latestVisitDate }}</div>
-          <div class="date-note">красная зона {{ serviceOdometer === '' ? '—' : fmt(serviceOdometer) }} км</div>
+          <div class="date-note">Предельный пробег: {{ serviceOdometer === '' ? '—' : fmt(serviceOdometer) }} км</div>
         </div>
       </div>
 

@@ -3,6 +3,9 @@ export interface MileagePoint {
   odometer: number
 }
 
+export const IDEAL_ANNUAL_KM = 15_000
+export const MAX_ANNUAL_KM = 33_333
+
 const purchaseDay = Date.parse('2025-12-29')
 const dayLength = 86_400_000
 const dateFormat = new Intl.DateTimeFormat('sv-SE', {
