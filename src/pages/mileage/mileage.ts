@@ -47,18 +47,46 @@ export function annualMileageBetween(previous: MileagePoint | undefined, current
   return minutes > 0 ? (current.odometer - previous.odometer) / minutes * 525_600 : null
 }
 
-export type MileageScale = 'day' | 'month' | 'quarter' | 'year'
+// Day 4 after the Unix epoch is Monday, 1970-01-05.
+const monday = 4
+const periods = {
+  day: { days: 1, anchor: 0 },
+  threeDays: { days: 3, anchor: 0 },
+  week: { days: 7, anchor: monday },
+  twoWeeks: { days: 14, anchor: monday },
+  threeWeeks: { days: 21, anchor: monday },
+  month: { months: 1 },
+  twoMonths: { months: 2 },
+  quarter: { months: 3 },
+  fourMonths: { months: 4 },
+  halfYear: { months: 6 },
+  year: { months: 12 },
+} as const
+
+export type MileageScale = keyof typeof periods
+export type MileageMode = 'interval' | 'sincePurchase'
 
 export function mileagePeriod(date: string, scale: MileageScale) {
-  if (scale === 'day') return Date.parse(date) / dayLength
+  const length = periods[scale]
+  if ('days' in length) return Math.floor((Date.parse(date) / dayLength - length.anchor) / length.days)
   const year = Number(date.slice(0, 4))
   const month = Number(date.slice(5, 7)) - 1
-  if (scale === 'year') return year
-  if (scale === 'quarter') return year * 4 + Math.floor(month / 3)
-  return year * 12 + month
+  return Math.floor((year * 12 + month) / length.months)
 }
 
-export function mileageSeries(points: readonly MileagePoint[], scale: MileageScale, start: string, end: string) {
+export function mileagePeriodStart(period: number, scale: MileageScale): string {
+  const length = periods[scale]
+  if ('days' in length) {
+    return new Date((period * length.days + length.anchor) * dayLength).toISOString().slice(0, 10)
+  }
+  const month = period * length.months
+  const year = Math.floor(month / 12)
+  return String(year).padStart(4, '0') + '-' + String(month % 12 + 1).padStart(2, '0') + '-01'
+}
+
+export function mileageSeries(
+  points: readonly MileagePoint[], scale: MileageScale, start: string, end: string, mode: MileageMode = 'interval',
+) {
   const ordered = [...points].sort((a, b) => Date.parse(a.recordedAt) - Date.parse(b.recordedAt))
   const selected: { point: MileagePoint; period: number }[] = []
   let previous = ordered[0]
@@ -80,11 +108,13 @@ export function mileageSeries(points: readonly MileagePoint[], scale: MileageSca
 
   const series = []
   for (const { point, period } of selected) {
-    const annual = annualMileageBetween(previous, point)
+    const annual = mode === 'sincePurchase'
+      ? annualMileage(point.odometer, point.recordedAt)
+      : annualMileageBetween(previous, point)
     if (previous && annual !== null) {
       series.push({
         period,
-        from: previous.recordedAt,
+        from: mode === 'sincePurchase' ? PURCHASED_AT : previous.recordedAt,
         recordedAt: point.recordedAt,
         instant: Date.parse(point.recordedAt),
         annual,

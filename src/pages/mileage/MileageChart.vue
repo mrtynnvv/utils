@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import {
-  MAX_ANNUAL_KM, annualMileageBetween, formatMileageTimestamp, mileageDate, mileagePeriod, mileageSeries, mileageTargets,
-  type MileagePoint, type MileageScale,
+  MAX_ANNUAL_KM, annualMileageBetween, formatMileageTimestamp, mileageDate, mileagePeriod, mileagePeriodStart,
+  mileageSeries, mileageTargets, type MileageMode, type MileagePoint, type MileageScale,
 } from './mileage'
 
 const props = defineProps<{ points: MileagePoint[]; today: string }>()
@@ -10,32 +10,51 @@ const readings = computed(() => {
   const ordered = [...props.points].sort((a, b) => Date.parse(a.recordedAt) - Date.parse(b.recordedAt))
   return ordered.map((point, index) => ({ ...point, annual: annualMileageBetween(ordered[index - 1], point) }))
 })
-const scales: { type: MileageScale; label: string }[] = [
-  { type: 'day', label: 'По замерам' },
-  { type: 'month', label: 'По месяцам' },
-  { type: 'quarter', label: 'По кварталам' },
+const modes: { type: MileageMode; label: string }[] = [
+  { type: 'interval', label: 'Между замерами' },
+  { type: 'sincePurchase', label: 'С покупки' },
+]
+const mode = ref<MileageMode>('interval')
+const scales: { type: MileageScale; label: string; visiblePeriods?: number; monthsBack?: number }[] = [
+  { type: 'day', label: 'По замерам', visiblePeriods: 31 },
+  { type: 'threeDays', label: 'По 3 дня', visiblePeriods: 17 },
+  { type: 'week', label: 'По неделям', visiblePeriods: 12 },
+  { type: 'twoWeeks', label: 'По 2 недели', visiblePeriods: 10 },
+  { type: 'threeWeeks', label: 'По 3 недели', visiblePeriods: 11 },
+  { type: 'month', label: 'По месяцам', monthsBack: 12 },
+  { type: 'twoMonths', label: 'По 2 месяца', monthsBack: 18 },
+  { type: 'quarter', label: 'По кварталам', monthsBack: 24 },
+  { type: 'fourMonths', label: 'По 4 месяца', monthsBack: 36 },
+  { type: 'halfYear', label: 'По полугодиям', monthsBack: 48 },
   { type: 'year', label: 'По годам' },
 ]
-const zoom = ref(1)
+const zoom = ref(scales.findIndex(({ type }) => type === 'month'))
 const scale = computed(() => scales[zoom.value]!)
-const dayLength = 86_400_000
+function monthsBefore(date: string, months: number) {
+  const end = new Date(date)
+  const start = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth() - months + 1, 0))
+  start.setUTCDate(Math.min(end.getUTCDate(), start.getUTCDate()))
+  return start.toISOString().slice(0, 10)
+}
 const range = computed(() => {
   const earliest = readings.value[0]
   const latest = readings.value[readings.value.length - 1]
   const first = earliest ? mileageDate(new Date(earliest.recordedAt)) : props.today
   const last = latest ? mileageDate(new Date(latest.recordedAt)) : props.today
-  if (scale.value.type === 'year') return { start: first, end: last }
-  if (scale.value.type === 'day') {
-    const monthBeforeLast = new Date(Date.parse(last) - 30 * dayLength).toISOString().slice(0, 10)
-    return { start: first < monthBeforeLast ? first : monthBeforeLast, end: last }
+  const { type, visiblePeriods, monthsBack } = scale.value
+  if (visiblePeriods) {
+    const windowStart = mileagePeriodStart(mileagePeriod(last, type) - visiblePeriods + 1, type)
+    return { start: first < windowStart ? first : windowStart, end: last }
   }
-  const yearsBack = scale.value.type === 'month' ? 1 : 2
-  const monthAndDay = props.today.endsWith('-02-29') ? '-02-28' : props.today.slice(4)
-  return { start: (Number(props.today.slice(0, 4)) - yearsBack) + monthAndDay, end: props.today }
+  if (!monthsBack) return { start: first, end: last }
+  const yearStart = monthsBefore(props.today, 12)
+  const earliestStart = first < yearStart ? first : yearStart
+  const start = monthsBack === 12 ? yearStart : monthsBefore(props.today, monthsBack)
+  return { start: start > earliestStart ? start : earliestStart, end: props.today }
 })
 const firstPeriod = computed(() => mileagePeriod(range.value.start, scale.value.type))
 const periodCount = computed(() => mileagePeriod(range.value.end, scale.value.type) - firstPeriod.value + 1)
-const entries = computed(() => mileageSeries(readings.value, scale.value.type, range.value.start, range.value.end))
+const entries = computed(() => mileageSeries(readings.value, scale.value.type, range.value.start, range.value.end, mode.value))
 const halfScale = computed(() => {
   const halfPeak = Math.max(MAX_ANNUAL_KM, ...entries.value.map(({ annual }) => annual)) / 2
   const unit = 10 ** Math.floor(Math.log10(halfPeak))
@@ -68,20 +87,24 @@ const shortDay = new Intl.DateTimeFormat('ru-RU', { day: '2-digit', month: '2-di
 const shortDate = new Intl.DateTimeFormat('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'UTC' })
 const km = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 0 })
 function axisTick(period: number) {
-  if (scale.value.type === 'day') {
-    const date = new Date(period * dayLength)
-    const year = date.getUTCFullYear()
+  const type = scale.value.type
+  const date = new Date(mileagePeriodStart(period, type))
+  const year = date.getUTCFullYear()
+  if (type === 'day') {
     const localNoon = new Date(year, date.getUTCMonth(), date.getUTCDate(), 12)
     return { period, x: timePosition(localNoon.getTime()), text: shortDay.format(date), year }
   }
   const x = position(period)
-  if (scale.value.type === 'year') return { period, x, text: String(period) }
-  if (scale.value.type === 'quarter') return { period, x, text: (period % 4 + 1) + ' кв.', year: Math.floor(period / 4) }
-  return { period, x, text: monthNames[period % 12], year: Math.floor(period / 12) }
+  if (scale.value.visiblePeriods) return { period, x, text: shortDay.format(date), year }
+  if (type === 'year') return { period, x, text: String(year) }
+  const month = date.getUTCMonth()
+  if (type === 'quarter') return { period, x, text: (month / 3 + 1) + ' кв.', year }
+  if (type === 'halfYear') return { period, x, text: (month / 6 + 1) + ' пол.', year }
+  return { period, x, text: monthNames[month], year }
 }
 const ticks = computed(() => {
   const count = periodCount.value
-  const step = scale.value.type === 'day' ? 7 : Math.ceil(count / 13)
+  const step = scale.value.visiblePeriods ? Math.ceil(scale.value.visiblePeriods / 6) : Math.ceil(count / 13)
   const last = firstPeriod.value + count - 1
   const periods = [firstPeriod.value]
   for (let period = firstPeriod.value + step; period <= last - step / 2; period += step) periods.push(period)
@@ -90,26 +113,57 @@ const ticks = computed(() => {
 })
 
 const scrollArea = ref<HTMLElement | null>(null)
-const detailed = computed(() => scale.value.type === 'day')
-const plotWidth = computed(() => detailed.value ? Math.max(100, periodCount.value / 31 * 100) + '%' : '100%')
-watch(zoom, () => {
+const plotWidth = computed(() => scale.value.visiblePeriods
+  ? Math.max(1, periodCount.value / scale.value.visiblePeriods) : 1)
+const scrollFraction = ref(1)
+function readScrollPosition() {
   const area = scrollArea.value
-  if (area) area.scrollLeft = detailed.value ? area.scrollWidth : 0
-}, { flush: 'post' })
+  if (area && area.scrollWidth > area.clientWidth) {
+    scrollFraction.value = Math.max(0, Math.min(1, area.scrollLeft / (area.scrollWidth - area.clientWidth)))
+  }
+}
+const visibleRange = computed(() => {
+  const { type, visiblePeriods } = scale.value
+  if (!visiblePeriods || plotWidth.value <= 1) return range.value
+  const first = Date.parse(mileagePeriodStart(firstPeriod.value, type))
+  const periodLength = Date.parse(mileagePeriodStart(firstPeriod.value + 1, type)) - first
+  const left = first + (periodCount.value - visiblePeriods) * scrollFraction.value * periodLength
+  const start = new Date(left).toISOString().slice(0, 10)
+  const end = new Date(left + visiblePeriods * periodLength - 1).toISOString().slice(0, 10)
+  return { start: start < range.value.start ? range.value.start : start, end: end > range.value.end ? range.value.end : end }
+})
+async function changeZoom(step: number) {
+  const area = scrollArea.value
+  const atEnd = !area || area.scrollWidth - area.scrollLeft - area.clientWidth <= 2
+  const center = area?.scrollWidth ? (area.scrollLeft + area.clientWidth / 2) / area.scrollWidth : 1
+  zoom.value += step
+  await nextTick()
+  if (area) {
+    area.scrollLeft = atEnd ? area.scrollWidth : center * area.scrollWidth - area.clientWidth / 2
+    readScrollPosition()
+  }
+}
 </script>
 
 <template>
   <section v-if="readings.length" class="chart" aria-labelledby="mileage-chart-title">
     <header>
-      <h2 id="mileage-chart-title">Годовой темп между замерами</h2>
+      <h2 id="mileage-chart-title">Годовой темп</h2>
       <div class="zoom" role="group" aria-label="Масштаб графика">
-        <button type="button" aria-label="Отдалить" :disabled="zoom === scales.length - 1" @click="zoom++">−</button>
-        <button type="button" aria-label="Приблизить" :disabled="zoom === 0" @click="zoom--">+</button>
+        <button type="button" aria-label="Отдалить" :disabled="zoom === scales.length - 1" @click="changeZoom(1)">−</button>
+        <button type="button" aria-label="Приблизить" :disabled="zoom === 0" @click="changeZoom(-1)">+</button>
       </div>
     </header>
 
+    <div class="modes" role="group" aria-label="Расчёт годового темпа">
+      <button
+        v-for="option in modes" :key="option.type" type="button"
+        :aria-pressed="mode === option.type" @click="mode = option.type"
+      >{{ option.label }}</button>
+    </div>
+
     <div class="caption" aria-live="polite">
-      {{ scale.label }} · {{ shortDate.format(new Date(range.start)) }} – {{ shortDate.format(new Date(range.end)) }}
+      {{ scale.label }} · {{ shortDate.format(new Date(visibleRange.start)) }} – {{ shortDate.format(new Date(visibleRange.end)) }}
     </div>
     <div class="graph">
       <span class="unit" aria-hidden="true">км/год</span>
@@ -121,12 +175,13 @@ watch(zoom, () => {
       <div
         ref="scrollArea"
         class="scroll-area"
-        :role="detailed ? 'region' : undefined"
-        :tabindex="detailed ? 0 : undefined"
-        :aria-label="detailed ? 'График по датам, горизонтальная прокрутка' : undefined"
+        @scroll.passive="readScrollPosition"
+        :role="plotWidth > 1 ? 'region' : undefined"
+        :tabindex="plotWidth > 1 ? 0 : undefined"
+        :aria-label="plotWidth > 1 ? 'График по датам, горизонтальная прокрутка' : undefined"
       >
-        <div class="timeline" :style="{ width: plotWidth }">
-          <svg class="plot" role="group" aria-label="Темп за интервалы, км/год">
+        <div class="timeline" :style="{ width: plotWidth * 100 + '%' }">
+          <svg class="plot" role="group" :aria-label="mode === 'interval' ? 'Темп между замерами, км/год' : 'Средний темп с покупки, км/год'">
             <line
               v-for="target in mileageTargets"
               :key="target.key"
@@ -154,7 +209,7 @@ watch(zoom, () => {
               <title>{{ point.label }}</title>
             </circle>
           </svg>
-          <div class="ticks" :class="{ detailed, sparse: !detailed && ticks.length > 8 }" aria-hidden="true">
+          <div class="ticks" :class="{ detailed: scale.visiblePeriods, sparse: !scale.visiblePeriods && ticks.length > 8 }" aria-hidden="true">
             <span v-for="(tick, index) in ticks" :key="tick.period" :style="{ left: tick.x }">
               {{ tick.text }}
               <small v-if="tick.year && (index === 0 || index === ticks.length - 1 || tick.year !== ticks[index - 1]?.year)">
@@ -173,7 +228,7 @@ watch(zoom, () => {
         {{ target.label }} {{ km.format(target.annual) }} км/год
       </span>
     </div>
-    <div v-if="!entries.length" class="caption">Для расчёта темпа за этот период нужны два замера.</div>
+    <div v-if="!entries.length" class="caption">{{ mode === 'interval' ? 'Для расчёта темпа за этот период нужны два замера.' : 'За этот период нет замеров.' }}</div>
 
     <details>
       <summary>Значения по датам</summary>
@@ -216,12 +271,12 @@ h2 {
   font-size: 16px;
   margin: 0;
 }
-.zoom {
+.zoom, .modes {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
 }
-.zoom button {
+.zoom button, .modes button {
   background: #fafafa;
   border: 1px solid #ddd;
   border-radius: 8px;
@@ -229,11 +284,16 @@ h2 {
   cursor: pointer;
   padding: 4px 10px;
 }
+.modes button[aria-pressed="true"] {
+  background: #222;
+  border-color: #222;
+  color: #fff;
+}
 .zoom button:disabled {
   color: #999;
   cursor: default;
 }
-.zoom button:focus-visible {
+.zoom button:focus-visible, .modes button:focus-visible {
   outline: 2px solid #505d70;
   outline-offset: 2px;
 }
