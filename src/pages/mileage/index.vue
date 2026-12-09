@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import MileageChart from './MileageChart.vue'
-import { IDEAL_ANNUAL_KM, MAX_ANNUAL_KM, annualMileage, elapsedDaysSincePurchase, mileageDate, type MileagePoint } from './mileage'
+import {
+  IDEAL_ANNUAL_KM, MAX_ANNUAL_KM, PURCHASED_AT, annualMileage, elapsedDaysSincePurchase,
+  formatMileageTimestamp, mileageDate, type MileagePoint,
+} from './mileage'
 
 const SERVICE_APPOINTMENT_LEAD_KM = 500
 const BASE_ODOM = 0
@@ -34,7 +37,7 @@ const now = ref(new Date())
 const today = computed(() => mileageDate(now.value))
 const reading = computed(() => odometer.value === ''
   ? latest.value
-  : { date: today.value, odometer: odometer.value })
+  : { odometer: odometer.value, recordedAt: now.value.toISOString() })
 const pending = ref<Action | null>(null)
 const error = ref('')
 const confirmation = ref('')
@@ -114,10 +117,11 @@ onUnmounted(() => {
   request?.abort()
 })
 
-const readingDate = computed(() => reading.value?.date ?? today.value)
-const elapsedDays = computed(() => elapsedDaysSincePurchase(readingDate.value))
+const readingTime = computed(() => reading.value?.recordedAt ?? now.value.toISOString())
+const readingDate = computed(() => mileageDate(new Date(readingTime.value)))
+const elapsedDays = computed(() => elapsedDaysSincePurchase(readingTime.value))
 const deltaKm = computed(() => (reading.value?.odometer ?? BASE_ODOM) - BASE_ODOM)
-const annualized = computed(() => annualMileage(Math.max(0, deltaKm.value), readingDate.value))
+const annualized = computed(() => annualMileage(Math.max(0, deltaKm.value), readingTime.value))
 const avgPerDay = computed(() => annualized.value / 365)
 
 const idealPerDay = computed<number>(() => IDEAL_ANNUAL_KM / 365)
@@ -153,9 +157,7 @@ function forecastDateByKmLeft(kmLeft: number): Date | null {
   const daily = avgPerDay.value
   if (daily <= 0 || kmLeft <= 0) return null
 
-  const daysLeft = kmLeft / daily
-  const date = new Date(readingDate.value)
-  date.setUTCDate(date.getUTCDate() + Math.ceil(daysLeft))
+  const date = new Date(Date.parse(readingTime.value) + kmLeft / daily * 86_400_000)
   return Number.isFinite(date.getTime()) ? date : null
 }
 
@@ -165,18 +167,15 @@ function forecastDateText(targetOdom: number | '' | null): string {
     : null
   let forecast: Date | null = null
   if (kmLeft !== null) {
-    forecast = kmLeft <= 0 ? new Date(readingDate.value) : forecastDateByKmLeft(kmLeft)
+    forecast = kmLeft <= 0 ? new Date(readingTime.value) : forecastDateByKmLeft(kmLeft)
   }
-  if (serviceDate.value) {
-    const deadline = new Date(serviceDate.value)
-    if (Number.isFinite(deadline.getTime()) && (!forecast || deadline <= forecast)) {
-      return fmtDate(deadline) + (serviceDate.value < today.value ? ' · срок прошёл' : '')
-    }
+  if (serviceDate.value && (!forecast || serviceDate.value <= mileageDate(forecast))) {
+    return fmtDate(serviceDate.value) + (serviceDate.value < today.value ? ' · срок прошёл' : '')
   }
   if (kmLeft === null) return '—'
   if (kmLeft < 0) return 'уже пройдено'
-  if (kmLeft === 0) return readingDate.value === today.value ? 'сегодня' : fmtDate(new Date(readingDate.value))
-  return forecast ? fmtDate(forecast) : 'недостаточно данных'
+  if (kmLeft === 0) return readingDate.value === today.value ? 'сегодня' : fmtDate(readingDate.value)
+  return forecast ? fmtDate(mileageDate(forecast)) : 'недостаточно данных'
 }
 
 function fmt(n: number): string {
@@ -187,13 +186,13 @@ function fmt1(n: number): string {
   return new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 }).format(n)
 }
 
-function fmtDate(d: Date): string {
+function fmtDate(calendarDate: string): string {
   const parts = new Intl.DateTimeFormat('ru-RU', {
-    timeZone: 'Europe/Kirov',
+    timeZone: 'UTC',
     day: 'numeric',
     month: 'long',
     year: 'numeric',
-  }).formatToParts(d)
+  }).formatToParts(new Date(calendarDate))
 
   const day = parts.find((part) => part.type === 'day')?.value
   const month = parts.find((part) => part.type === 'month')?.value
@@ -227,7 +226,7 @@ function fmtDate(d: Date): string {
           {{ pending === 'odometer' ? 'Сохранение…' : 'Сохранить пробег' }}
         </button>
         <p v-if="latest" class="last-reading">
-          Последнее показание: {{ fmt(latest.odometer) }} км · {{ fmtDate(new Date(latest.date)) }}
+          Последнее показание: {{ fmt(latest.odometer) }} км · {{ formatMileageTimestamp(latest.recordedAt) }}
         </p>
       </form>
 
@@ -266,14 +265,14 @@ function fmtDate(d: Date): string {
       </button>
 
       <div v-if="reading" class="meta">
-        <div>Точка отсчёта: 29 декабря 2025 — {{ fmt(BASE_ODOM) }} км</div>
+        <div>Точка отсчёта: {{ formatMileageTimestamp(PURCHASED_AT) }} — {{ fmt(BASE_ODOM) }} км</div>
         <div>Прошло дней: {{ fmt1(elapsedDays) }}</div>
         <div>
           Идеал: {{ fmt(IDEAL_ANNUAL_KM) }} км/год ({{ fmt(idealPerMonth) }} км/мес,
           {{ fmt1(idealPerDay) }} км/день)
         </div>
         <div>Максимум: {{ fmt(MAX_ANNUAL_KM) }} км/год</div>
-        <div>По плану на {{ readingDate === today ? 'сегодня' : fmtDate(new Date(readingDate)) }}: {{ fmt(idealOdom) }} км</div>
+        <div>По плану на {{ readingDate === today ? 'сегодня' : fmtDate(readingDate) }}: {{ fmt(idealOdom) }} км</div>
         <div :class="{ warn: annualized > MAX_ANNUAL_KM }">
           {{ idealDiffLabel }}<template v-if="idealDiffKm !== 0">: {{ fmt(idealDiffAbsKm) }} км</template>
           <template v-if="idealRestDays > 0"> (не ездить {{ idealRestDays }} дней)</template>

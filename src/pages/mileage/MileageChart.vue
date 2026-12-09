@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import {
-  IDEAL_ANNUAL_KM, MAX_ANNUAL_KM, annualMileage, mileagePeriod, mileageSeries,
+  IDEAL_ANNUAL_KM, MAX_ANNUAL_KM, annualMileage, formatMileageTimestamp, mileageDate, mileagePeriod, mileageSeries,
   type MileagePoint, type MileageScale,
 } from './mileage'
 
 const props = defineProps<{ points: MileagePoint[]; today: string }>()
-const readings = computed(() => [...props.points].sort((a, b) => a.date.localeCompare(b.date)))
+const readings = computed(() => [...props.points].sort((a, b) => Date.parse(a.recordedAt) - Date.parse(b.recordedAt)))
 const scales: { type: MileageScale; label: string }[] = [
   { type: 'day', label: 'По замерам' },
   { type: 'month', label: 'По месяцам' },
@@ -17,8 +17,10 @@ const zoom = ref(1)
 const scale = computed(() => scales[zoom.value]!)
 const dayLength = 86_400_000
 const range = computed(() => {
-  const first = readings.value[0]?.date ?? props.today
-  const last = readings.value[readings.value.length - 1]?.date ?? props.today
+  const earliest = readings.value[0]
+  const latest = readings.value[readings.value.length - 1]
+  const first = earliest ? mileageDate(new Date(earliest.recordedAt)) : props.today
+  const last = latest ? mileageDate(new Date(latest.recordedAt)) : props.today
   if (scale.value.type === 'year') return { start: first, end: last }
   if (scale.value.type === 'day') {
     const monthBeforeLast = new Date(Date.parse(last) - 30 * dayLength).toISOString().slice(0, 10)
@@ -43,28 +45,39 @@ const halfScale = computed(() => {
 function position(period: number) {
   return (period - firstPeriod.value + 0.5) / periodCount.value * 100 + '%'
 }
+const timeRange = computed(() => {
+  const start = Date.parse(range.value.start + 'T00:00:00')
+  const end = new Date(range.value.end + 'T00:00:00')
+  end.setDate(end.getDate() + 1)
+  return { start, duration: end.getTime() - start }
+})
+function timePosition(instant: number) {
+  return (instant - timeRange.value.start) / timeRange.value.duration * 100 + '%'
+}
 function annualPosition(annual: number) {
   return (1 - annual / (halfScale.value * 2)) * 100 + '%'
 }
-const markers = computed(() => entries.value.map(({ period, date, annual }) => ({
-  date,
-  x: position(period),
+const markers = computed(() => entries.value.map(({ period, recordedAt, instant, annual }) => ({
+  recordedAt,
+  x: scale.value.type === 'day' ? timePosition(instant) : position(period),
   y: annualPosition(annual),
 })))
 
 const monthNames = ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек']
 const shortDay = new Intl.DateTimeFormat('ru-RU', { day: '2-digit', month: '2-digit', timeZone: 'UTC' })
 const shortDate = new Intl.DateTimeFormat('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'UTC' })
-const day = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })
 const km = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 0 })
-function tickLabel(period: number) {
+function axisTick(period: number) {
   if (scale.value.type === 'day') {
     const date = new Date(period * dayLength)
-    return { text: shortDay.format(date), year: date.getUTCFullYear() }
+    const year = date.getUTCFullYear()
+    const localNoon = new Date(year, date.getUTCMonth(), date.getUTCDate(), 12)
+    return { period, x: timePosition(localNoon.getTime()), text: shortDay.format(date), year }
   }
-  if (scale.value.type === 'year') return { text: String(period) }
-  if (scale.value.type === 'quarter') return { text: (period % 4 + 1) + ' кв.', year: Math.floor(period / 4) }
-  return { text: monthNames[period % 12], year: Math.floor(period / 12) }
+  const x = position(period)
+  if (scale.value.type === 'year') return { period, x, text: String(period) }
+  if (scale.value.type === 'quarter') return { period, x, text: (period % 4 + 1) + ' кв.', year: Math.floor(period / 4) }
+  return { period, x, text: monthNames[period % 12], year: Math.floor(period / 12) }
 }
 const ticks = computed(() => {
   const count = periodCount.value
@@ -73,7 +86,7 @@ const ticks = computed(() => {
   const periods = [firstPeriod.value]
   for (let period = firstPeriod.value + step; period <= last - step / 2; period += step) periods.push(period)
   if (last !== firstPeriod.value) periods.push(last)
-  return periods.map(period => ({ period, x: position(period), ...tickLabel(period) }))
+  return periods.map(axisTick)
 })
 
 const scrollArea = ref<HTMLElement | null>(null)
@@ -125,14 +138,14 @@ watch(zoom, () => {
             />
             <line
               v-for="(point, index) in markers.slice(1)"
-              :key="point.date"
+              :key="point.recordedAt"
               class="series"
               :x1="markers[index]!.x"
               :y1="markers[index]!.y"
               :x2="point.x"
               :y2="point.y"
             />
-            <circle v-for="point in markers" :key="point.date" :cx="point.x" :cy="point.y" r="3.5" />
+            <circle v-for="point in markers" :key="point.recordedAt" :cx="point.x" :cy="point.y" r="3.5" />
           </svg>
           <div class="ticks" :class="{ detailed, sparse: !detailed && ticks.length > 8 }">
             <span v-for="(tick, index) in ticks" :key="tick.period" :style="{ left: tick.x }">
@@ -160,16 +173,16 @@ watch(zoom, () => {
       <table aria-label="Показания одометра и годовой пробег">
         <thead>
           <tr>
-            <th scope="col">Дата</th>
+            <th scope="col">Дата и время</th>
             <th scope="col">Пробег, км</th>
             <th scope="col">км/год</th>
           </tr>
         </thead>
         <tbody>
-          <tr v-for="point in readings" :key="point.date">
-            <td><time :datetime="point.date">{{ day.format(new Date(point.date)) }}</time></td>
+          <tr v-for="point in readings" :key="point.recordedAt">
+            <td><time :datetime="point.recordedAt">{{ formatMileageTimestamp(point.recordedAt) }}</time></td>
             <td>{{ km.format(point.odometer) }}</td>
-            <td>{{ km.format(annualMileage(point.odometer, point.date)) }}</td>
+            <td>{{ km.format(annualMileage(point.odometer, point.recordedAt)) }}</td>
           </tr>
         </tbody>
       </table>
@@ -245,7 +258,7 @@ h2 {
   overflow-x: auto;
 }
 .timeline {
-  padding-top: 4px;
+  padding: 4px 4px 0;
 }
 .plot {
   background: linear-gradient(#eee, #eee) center / 100% 1px no-repeat;

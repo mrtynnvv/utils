@@ -1,30 +1,39 @@
 export interface MileagePoint {
   date: string
+  recordedAt: string
   odometer: number
 }
 
 export const IDEAL_ANNUAL_KM = 15_000
 export const MAX_ANNUAL_KM = 33_333
+export const PURCHASED_AT = '2025-12-29T09:00:00.000Z'
 
-const purchaseDay = Date.parse('2025-12-29')
+const purchasedAt = Date.parse(PURCHASED_AT)
 const dayLength = 86_400_000
 const dateFormat = new Intl.DateTimeFormat('sv-SE', {
-  timeZone: 'Europe/Kirov',
   year: 'numeric',
   month: '2-digit',
   day: '2-digit',
+})
+const timestampFormat = new Intl.DateTimeFormat('ru-RU', {
+  day: 'numeric', month: 'long', year: 'numeric',
+  hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 })
 
 export function mileageDate(date: Date): string {
   return dateFormat.format(date)
 }
 
-export function elapsedDaysSincePurchase(date: string): number {
-  return Math.max(0, (Date.parse(date) - purchaseDay) / dayLength)
+export function formatMileageTimestamp(recordedAt: string): string {
+  return timestampFormat.format(new Date(recordedAt))
 }
 
-export function annualMileage(odometer: number, date: string): number {
-  const days = elapsedDaysSincePurchase(date)
+export function elapsedDaysSincePurchase(recordedAt: string): number {
+  return Math.max(0, (Date.parse(recordedAt) - purchasedAt) / dayLength)
+}
+
+export function annualMileage(odometer: number, recordedAt: string): number {
+  const days = elapsedDaysSincePurchase(recordedAt)
   return days > 0 ? odometer / days * 365 : 0
 }
 
@@ -40,15 +49,21 @@ export function mileagePeriod(date: string, scale: MileageScale) {
 }
 
 export function mileageSeries(points: readonly MileagePoint[], scale: MileageScale, start: string, end: string) {
-  const latest = new Map<number, MileagePoint>()
+  const measurements = []
   for (const point of points) {
-    if (point.date < start || point.date > end) continue
-    const period = mileagePeriod(point.date, scale)
-    const previous = latest.get(period)
-    if (!previous || point.date > previous.date) latest.set(period, point)
+    const instant = Date.parse(point.recordedAt)
+    const date = mileageDate(new Date(instant))
+    if (date < start || date > end) continue
+    measurements.push({
+      period: mileagePeriod(date, scale),
+      recordedAt: point.recordedAt,
+      instant,
+      annual: annualMileage(point.odometer, point.recordedAt),
+    })
   }
-
-  return Array.from(latest)
-    .sort(([a], [b]) => a - b)
-    .map(([period, { date, odometer }]) => ({ period, date, annual: annualMileage(odometer, date) }))
+  measurements.sort((a, b) => a.instant - b.instant)
+  if (scale === 'day') return measurements
+  const latest = new Map<number, typeof measurements[number]>()
+  for (const entry of measurements) latest.set(entry.period, entry)
+  return Array.from(latest.values())
 }
