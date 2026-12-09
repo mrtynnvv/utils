@@ -202,25 +202,6 @@ function fmtDate(d: Date): string {
   </div>
 </template>
 
-<style>
-*,
-*::before,
-*::after {
-  box-sizing: border-box;
-}
-
-body {
-  margin: 0;
-  font-family: Inter, system-ui, Avenir, Helvetica, Arial, sans-serif;
-  line-height: 1.5;
-  -webkit-font-smoothing: antialiased;
-}
-
-input {
-  font: inherit;
-}
-</style>
-
 <style scoped>
 .main {
   background-color: #f8f9fb;

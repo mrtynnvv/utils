@@ -617,69 +617,31 @@ async function resetHistory(action: (typeof historyActions.value)[number]) {
 </script>
 
 <style>
-*,
-*::before,
-*::after {
-  box-sizing: border-box;
+html:has(.room) {
+  background-color: #eeeef0;
 }
 
-* {
+:where(.room, .room *) {
   margin: 0;
 }
 
-html,
-body {
-  height: 100%;
-}
-
-body {
-  line-height: 1.5;
-  -webkit-font-smoothing: antialiased;
-}
-
-img,
-picture,
-video,
-canvas,
-svg {
+.room :where(img, picture, video, canvas, svg) {
   display: block;
   max-width: 100%;
 }
 
-input,
-button,
-textarea,
-select {
-  font: inherit;
-}
-
-p,
-h1,
-h2,
-h3,
-h4,
-h5,
-h6 {
+.room :where(p, h1, h2, h3, h4, h5, h6) {
   overflow-wrap: break-word;
 }
 
-#app {
-  isolation: isolate;
-}
-
-:root {
-  background-color: #eeeef0;
-  font-family: Inter, system-ui, Avenir, Helvetica, Arial, sans-serif;
-}
-
-.t-title {
+.room .t-title {
   color: var(--room-text);
   font-size: 16px;
   font-weight: 600;
 }
 
 @media (width <= 1000px) {
-  .t-title {
+  .room .t-title {
     font-size: 15px;
   }
 }
@@ -706,6 +668,7 @@ h6 {
   --room-offline: #ff9393;
   --room-highlight: #e7c37d;
 
+  isolation: isolate;
   background: var(--room-page);
   color: var(--room-text);
   color-scheme: dark;

@@ -6,5 +6,5 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true
   },
-  "include": ["apps/**/*.vue", "apps/**/*.ts"]
+  "include": ["src/**/*.vue", "src/**/*.ts"]
 }
