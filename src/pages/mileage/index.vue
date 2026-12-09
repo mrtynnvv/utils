@@ -2,8 +2,8 @@
 import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import MileageChart from './MileageChart.vue'
 import {
-  IDEAL_ANNUAL_KM, MAX_ANNUAL_KM, PURCHASED_AT, annualMileage, elapsedDaysSincePurchase,
-  formatMileageTimestamp, mileageDate, type MileagePoint,
+  PURCHASED_AT, annualMileage, elapsedDaysSincePurchase, formatMileageTimestamp,
+  mileageDate, mileageTargets, type MileagePoint,
 } from './mileage'
 
 const SERVICE_APPOINTMENT_LEAD_KM = 500
@@ -124,28 +124,16 @@ const deltaKm = computed(() => (reading.value?.odometer ?? BASE_ODOM) - BASE_ODO
 const annualized = computed(() => annualMileage(Math.max(0, deltaKm.value), readingTime.value))
 const avgPerDay = computed(() => annualized.value / 365)
 
-const idealPerDay = computed<number>(() => IDEAL_ANNUAL_KM / 365)
-
-const idealPerMonth = computed<number>(() => IDEAL_ANNUAL_KM / 12)
-
-const idealOdom = computed<number>(() => {
-  return BASE_ODOM + idealPerDay.value * elapsedDays.value
-})
-
-const idealDiffKm = computed<number>(() => (reading.value?.odometer ?? BASE_ODOM) - idealOdom.value)
-
-const idealDiffAbsKm = computed<number>(() => Math.abs(idealDiffKm.value))
-
-const idealRestDays = computed<number>(() => {
-  if (idealDiffKm.value <= 0) return 0
-  return Math.ceil(idealDiffKm.value / idealPerDay.value)
-})
-
-const idealDiffLabel = computed<string>(() => {
-  if (idealDiffKm.value > 0) return 'Выше плана'
-  if (idealDiffKm.value < 0) return 'Ниже плана'
-  return 'Идёшь ровно по плану'
-})
+const plans = computed(() => mileageTargets.map(({ key, label, annual }) => {
+  const daily = annual / 365
+  const plannedOdometer = BASE_ODOM + daily * elapsedDays.value
+  const odometer = reading.value?.odometer ?? BASE_ODOM
+  return {
+    key, label, annual, daily, plannedOdometer,
+    differenceKm: odometer - Math.round(plannedOdometer),
+    restDays: Math.max(0, Math.ceil((odometer - plannedOdometer) / daily)),
+  }
+}))
 
 const appointmentOdometer = computed(() =>
   serviceOdometer.value === '' ? null : serviceOdometer.value - SERVICE_APPOINTMENT_LEAD_KM,
@@ -267,22 +255,24 @@ function fmtDate(calendarDate: string): string {
       <div v-if="reading" class="meta">
         <div>Точка отсчёта: {{ formatMileageTimestamp(PURCHASED_AT) }} — {{ fmt(BASE_ODOM) }} км</div>
         <div>Прошло дней: {{ fmt1(elapsedDays) }}</div>
-        <div>
-          Идеал: {{ fmt(IDEAL_ANNUAL_KM) }} км/год ({{ fmt(idealPerMonth) }} км/мес,
-          {{ fmt1(idealPerDay) }} км/день)
-        </div>
-        <div>Максимум: {{ fmt(MAX_ANNUAL_KM) }} км/год</div>
-        <div>По плану на {{ readingDate === today ? 'сегодня' : fmtDate(readingDate) }}: {{ fmt(idealOdom) }} км</div>
-        <div :class="{ warn: annualized > MAX_ANNUAL_KM }">
-          {{ idealDiffLabel }}<template v-if="idealDiffKm !== 0">: {{ fmt(idealDiffAbsKm) }} км</template>
-          <template v-if="idealRestDays > 0"> (не ездить {{ idealRestDays }} дней)</template>
+        <div v-for="plan in plans" :key="plan.key" class="plan">
+          <div>
+            <strong>{{ plan.label }}</strong>: {{ fmt(plan.annual) }} км/год ({{ fmt(plan.annual / 12) }} км/мес,
+            {{ fmt1(plan.daily) }} км/день)
+          </div>
+          <div>По плану на {{ readingDate === today ? 'сегодня' : fmtDate(readingDate) }}: {{ fmt(plan.plannedOdometer) }} км</div>
+          <div :class="{ warn: plan.key === 'maximum' && plan.differenceKm > 0 }">
+            <template v-if="plan.differenceKm > 0">Выше плана на {{ fmt(plan.differenceKm) }} км (не ездить {{ plan.restDays }} дн.)</template>
+            <template v-else-if="plan.differenceKm < 0">Ниже плана на {{ fmt(-plan.differenceKm) }} км</template>
+            <template v-else>Идёшь ровно по плану</template>
+          </div>
         </div>
         <div v-if="deltaKm < 0" class="warn">Текущий пробег меньше точки отсчёта</div>
       </div>
 
       <div v-if="reading" class="result">
         <div class="value">{{ fmt(annualized) }}</div>
-        <div class="suffix">км/год</div>
+        <div class="suffix">км/год с покупки</div>
       </div>
 
       <div v-if="reading" class="sub">Среднесуточный: {{ fmt1(avgPerDay) }} км/день</div>
@@ -396,9 +386,16 @@ function fmtDate(calendarDate: string): string {
 
 .meta {
   color: #444;
-  display: grid;
   font-size: 14px;
+}
+
+.meta, .plan {
+  display: grid;
   gap: 4px;
+}
+
+.plan + .plan {
+  margin-top: 4px;
 }
 
 .warn {

@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import {
-  IDEAL_ANNUAL_KM, MAX_ANNUAL_KM, annualMileage, formatMileageTimestamp, mileageDate, mileagePeriod, mileageSeries,
+  MAX_ANNUAL_KM, annualMileageBetween, formatMileageTimestamp, mileageDate, mileagePeriod, mileageSeries, mileageTargets,
   type MileagePoint, type MileageScale,
 } from './mileage'
 
 const props = defineProps<{ points: MileagePoint[]; today: string }>()
-const readings = computed(() => [...props.points].sort((a, b) => Date.parse(a.recordedAt) - Date.parse(b.recordedAt)))
+const readings = computed(() => {
+  const ordered = [...props.points].sort((a, b) => Date.parse(a.recordedAt) - Date.parse(b.recordedAt))
+  return ordered.map((point, index) => ({ ...point, annual: annualMileageBetween(ordered[index - 1], point) }))
+})
 const scales: { type: MileageScale; label: string }[] = [
   { type: 'day', label: 'По замерам' },
   { type: 'month', label: 'По месяцам' },
@@ -33,10 +36,6 @@ const range = computed(() => {
 const firstPeriod = computed(() => mileagePeriod(range.value.start, scale.value.type))
 const periodCount = computed(() => mileagePeriod(range.value.end, scale.value.type) - firstPeriod.value + 1)
 const entries = computed(() => mileageSeries(readings.value, scale.value.type, range.value.start, range.value.end))
-const targets = [
-  { key: 'ideal', label: 'Идеал', annual: IDEAL_ANNUAL_KM },
-  { key: 'maximum', label: 'Максимум', annual: MAX_ANNUAL_KM },
-]
 const halfScale = computed(() => {
   const halfPeak = Math.max(MAX_ANNUAL_KM, ...entries.value.map(({ annual }) => annual)) / 2
   const unit = 10 ** Math.floor(Math.log10(halfPeak))
@@ -57,10 +56,11 @@ function timePosition(instant: number) {
 function annualPosition(annual: number) {
   return (1 - annual / (halfScale.value * 2)) * 100 + '%'
 }
-const markers = computed(() => entries.value.map(({ period, recordedAt, instant, annual }) => ({
+const markers = computed(() => entries.value.map(({ period, from, recordedAt, instant, annual }) => ({
   recordedAt,
   x: scale.value.type === 'day' ? timePosition(instant) : position(period),
   y: annualPosition(annual),
+  label: formatMileageTimestamp(from) + ' – ' + formatMileageTimestamp(recordedAt) + ': ' + km.format(annual) + ' км/год',
 })))
 
 const monthNames = ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек']
@@ -101,7 +101,7 @@ watch(zoom, () => {
 <template>
   <section v-if="readings.length" class="chart" aria-labelledby="mileage-chart-title">
     <header>
-      <h2 id="mileage-chart-title">Годовой пробег</h2>
+      <h2 id="mileage-chart-title">Годовой темп между замерами</h2>
       <div class="zoom" role="group" aria-label="Масштаб графика">
         <button type="button" aria-label="Отдалить" :disabled="zoom === scales.length - 1" @click="zoom++">−</button>
         <button type="button" aria-label="Приблизить" :disabled="zoom === 0" @click="zoom--">+</button>
@@ -125,13 +125,14 @@ watch(zoom, () => {
         :tabindex="detailed ? 0 : undefined"
         :aria-label="detailed ? 'График по датам, горизонтальная прокрутка' : undefined"
       >
-        <div class="timeline" :style="{ width: plotWidth }" aria-hidden="true">
-          <svg class="plot" focusable="false">
+        <div class="timeline" :style="{ width: plotWidth }">
+          <svg class="plot" role="group" aria-label="Темп за интервалы, км/год">
             <line
-              v-for="target in targets"
+              v-for="target in mileageTargets"
               :key="target.key"
               class="guide"
               :class="target.key"
+              aria-hidden="true"
               x1="0%" x2="100%"
               :y1="annualPosition(target.annual)"
               :y2="annualPosition(target.annual)"
@@ -140,14 +141,20 @@ watch(zoom, () => {
               v-for="(point, index) in markers.slice(1)"
               :key="point.recordedAt"
               class="series"
+              aria-hidden="true"
               :x1="markers[index]!.x"
               :y1="markers[index]!.y"
               :x2="point.x"
               :y2="point.y"
             />
-            <circle v-for="point in markers" :key="point.recordedAt" :cx="point.x" :cy="point.y" r="3.5" />
+            <circle
+              v-for="point in markers" :key="point.recordedAt"
+              :cx="point.x" :cy="point.y" r="3.5" role="img" :aria-label="point.label"
+            >
+              <title>{{ point.label }}</title>
+            </circle>
           </svg>
-          <div class="ticks" :class="{ detailed, sparse: !detailed && ticks.length > 8 }">
+          <div class="ticks" :class="{ detailed, sparse: !detailed && ticks.length > 8 }" aria-hidden="true">
             <span v-for="(tick, index) in ticks" :key="tick.period" :style="{ left: tick.x }">
               {{ tick.text }}
               <small v-if="tick.year && (index === 0 || index === ticks.length - 1 || tick.year !== ticks[index - 1]?.year)">
@@ -159,30 +166,30 @@ watch(zoom, () => {
       </div>
     </div>
     <div class="legend">
-      <span v-for="target in targets" :key="target.key">
+      <span v-for="target in mileageTargets" :key="target.key">
         <svg width="24" height="6" aria-hidden="true" focusable="false">
           <line class="guide" :class="target.key" x1="0" x2="24" y1="3" y2="3" />
         </svg>
         {{ target.label }} {{ km.format(target.annual) }} км/год
       </span>
     </div>
-    <div v-if="!entries.length" class="caption">За этот период нет замеров.</div>
+    <div v-if="!entries.length" class="caption">Для расчёта темпа за этот период нужны два замера.</div>
 
     <details>
       <summary>Значения по датам</summary>
-      <table aria-label="Показания одометра и годовой пробег">
+      <table aria-label="Показания одометра и темп с предыдущего замера">
         <thead>
           <tr>
             <th scope="col">Дата и время</th>
             <th scope="col">Пробег, км</th>
-            <th scope="col">км/год</th>
+            <th scope="col">Темп с прошлого замера, км/год</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="point in readings" :key="point.recordedAt">
             <td><time :datetime="point.recordedAt">{{ formatMileageTimestamp(point.recordedAt) }}</time></td>
             <td>{{ km.format(point.odometer) }}</td>
-            <td>{{ km.format(annualMileage(point.odometer, point.recordedAt)) }}</td>
+            <td>{{ point.annual === null ? '—' : km.format(point.annual) }}</td>
           </tr>
         </tbody>
       </table>
