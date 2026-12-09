@@ -25,15 +25,27 @@ export function annualMileage(odometer: number, date: string): number {
   return days > 0 ? odometer / days * 365 : 0
 }
 
-export function monthlyAnnualMileage(points: readonly MileagePoint[]) {
-  const latest = new Map<string, MileagePoint>()
+export type MileageScale = 'day' | 'month' | 'quarter' | 'year'
+
+export function mileagePeriod(date: string, scale: MileageScale) {
+  if (scale === 'day') return Date.parse(date) / dayLength
+  const year = Number(date.slice(0, 4))
+  const month = Number(date.slice(5, 7)) - 1
+  if (scale === 'year') return year
+  if (scale === 'quarter') return year * 4 + Math.floor(month / 3)
+  return year * 12 + month
+}
+
+export function mileageSeries(points: readonly MileagePoint[], scale: MileageScale, start: string, end: string) {
+  const latest = new Map<number, MileagePoint>()
   for (const point of points) {
-    const month = point.date.slice(0, 7)
-    const previous = latest.get(month)
-    if (!previous || point.date > previous.date) latest.set(month, point)
+    if (point.date < start || point.date > end) continue
+    const period = mileagePeriod(point.date, scale)
+    const previous = latest.get(period)
+    if (!previous || point.date > previous.date) latest.set(period, point)
   }
 
-  return Array.from(latest.values())
-    .sort((a, b) => a.date.localeCompare(b.date))
-    .map(({ date, odometer }) => ({ date, odometer, annual: annualMileage(odometer, date) }))
+  return Array.from(latest)
+    .sort(([a], [b]) => a - b)
+    .map(([period, { date, odometer }]) => ({ period, date, annual: annualMileage(odometer, date) }))
 }

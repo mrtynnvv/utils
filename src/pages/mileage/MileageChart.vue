@@ -1,68 +1,135 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { monthlyAnnualMileage, type MileagePoint } from './mileage'
+import { computed, ref, watch } from 'vue'
+import { annualMileage, mileagePeriod, mileageSeries, type MileagePoint, type MileageScale } from './mileage'
 
-const props = defineProps<{ points: MileagePoint[] }>()
-const monthly = computed(() => monthlyAnnualMileage(props.points))
-const years = computed(() => [...new Set(monthly.value.map(({ date }) => date.slice(0, 4)))])
-const selected = ref('')
-const year = computed(() => years.value.includes(selected.value)
-  ? selected.value
-  : years.value[years.value.length - 1])
-const entries = computed(() => monthly.value.filter(({ date }) => date.slice(0, 4) === year.value))
+const props = defineProps<{ points: MileagePoint[]; today: string }>()
+const readings = computed(() => [...props.points].sort((a, b) => a.date.localeCompare(b.date)))
+const scales: { type: MileageScale; label: string }[] = [
+  { type: 'day', label: 'По замерам' },
+  { type: 'month', label: 'По месяцам' },
+  { type: 'quarter', label: 'По кварталам' },
+  { type: 'year', label: 'По годам' },
+]
+const zoom = ref(1)
+const scale = computed(() => scales[zoom.value]!)
+const dayLength = 86_400_000
+const range = computed(() => {
+  const first = readings.value[0]?.date ?? props.today
+  const last = readings.value[readings.value.length - 1]?.date ?? props.today
+  if (scale.value.type === 'year') return { start: first, end: last }
+  if (scale.value.type === 'day') {
+    const monthBeforeLast = new Date(Date.parse(last) - 30 * dayLength).toISOString().slice(0, 10)
+    return { start: first < monthBeforeLast ? first : monthBeforeLast, end: last }
+  }
+  const yearsBack = scale.value.type === 'month' ? 1 : 2
+  const monthAndDay = props.today.endsWith('-02-29') ? '-02-28' : props.today.slice(4)
+  return { start: (Number(props.today.slice(0, 4)) - yearsBack) + monthAndDay, end: props.today }
+})
+const firstPeriod = computed(() => mileagePeriod(range.value.start, scale.value.type))
+const periodCount = computed(() => mileagePeriod(range.value.end, scale.value.type) - firstPeriod.value + 1)
+const entries = computed(() => mileageSeries(readings.value, scale.value.type, range.value.start, range.value.end))
 const halfScale = computed(() => {
   const halfPeak = Math.max(1, ...entries.value.map(({ annual }) => annual / 2))
   const unit = 10 ** Math.floor(Math.log10(halfPeak))
   return Math.ceil(halfPeak / unit) * unit
 })
+function position(period: number) {
+  return (period - firstPeriod.value + 0.5) / periodCount.value * 100 + '%'
+}
+const markers = computed(() => entries.value.map(({ period, date, annual }) => ({
+  date,
+  x: position(period),
+  y: (1 - annual / (halfScale.value * 2)) * 100 + '%',
+})))
 
-const months = ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек']
+const monthNames = ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек']
+const shortDay = new Intl.DateTimeFormat('ru-RU', { day: '2-digit', month: '2-digit', timeZone: 'UTC' })
+const shortDate = new Intl.DateTimeFormat('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'UTC' })
+const day = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })
 const km = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 0 })
-const day = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', timeZone: 'UTC' })
+function tickLabel(period: number) {
+  if (scale.value.type === 'day') {
+    const date = new Date(period * dayLength)
+    return { text: shortDay.format(date), year: date.getUTCFullYear() }
+  }
+  if (scale.value.type === 'year') return { text: String(period) }
+  if (scale.value.type === 'quarter') return { text: (period % 4 + 1) + ' кв.', year: Math.floor(period / 4) }
+  return { text: monthNames[period % 12], year: Math.floor(period / 12) }
+}
+const ticks = computed(() => {
+  const count = periodCount.value
+  const step = scale.value.type === 'day' ? 7 : Math.ceil(count / 13)
+  const last = firstPeriod.value + count - 1
+  const periods = [firstPeriod.value]
+  for (let period = firstPeriod.value + step; period <= last - step / 2; period += step) periods.push(period)
+  if (last !== firstPeriod.value) periods.push(last)
+  return periods.map(period => ({ period, x: position(period), ...tickLabel(period) }))
+})
+
+const scrollArea = ref<HTMLElement | null>(null)
+const detailed = computed(() => scale.value.type === 'day')
+const plotWidth = computed(() => detailed.value ? Math.max(100, periodCount.value / 31 * 100) + '%' : '100%')
+watch(zoom, () => {
+  const area = scrollArea.value
+  if (area) area.scrollLeft = detailed.value ? area.scrollWidth : 0
+}, { flush: 'post' })
 </script>
 
 <template>
-  <section v-if="year" class="chart" aria-labelledby="mileage-chart-title">
+  <section v-if="readings.length" class="chart" aria-labelledby="mileage-chart-title">
     <header>
-      <h2 id="mileage-chart-title">Годовой пробег по месяцам</h2>
-      <div v-if="years.length > 1" class="years" role="group" aria-label="Год графика">
-        <button
-          v-for="option in years"
-          :key="option"
-          type="button"
-          :aria-pressed="option === year"
-          @click="selected = option"
-        >{{ option }}</button>
+      <h2 id="mileage-chart-title">Годовой пробег</h2>
+      <div class="zoom" role="group" aria-label="Масштаб графика">
+        <button type="button" aria-label="Отдалить" :disabled="zoom === scales.length - 1" @click="zoom++">−</button>
+        <button type="button" aria-label="Приблизить" :disabled="zoom === 0" @click="zoom--">+</button>
       </div>
-      <span v-else>{{ year }}</span>
     </header>
 
-    <div class="graph" aria-hidden="true">
-      <span class="unit">км/год</span>
-      <div class="scale">
+    <div class="caption" aria-live="polite">
+      {{ scale.label }} · {{ shortDate.format(new Date(range.start)) }} – {{ shortDate.format(new Date(range.end)) }}
+    </div>
+    <div v-if="entries.length" class="graph">
+      <span class="unit" aria-hidden="true">км/год</span>
+      <div class="scale" aria-hidden="true">
         <span>{{ km.format(halfScale * 2) }}</span>
         <span>{{ km.format(halfScale) }}</span>
         <span>0</span>
       </div>
-      <div class="bars">
-        <div
-          v-for="point in entries"
-          :key="point.date"
-          class="bar"
-          :style="{
-            gridColumn: Number(point.date.slice(5, 7)),
-            height: (point.annual / (halfScale * 2)) * 100 + '%',
-          }"
-        ></div>
-      </div>
-      <div class="months">
-        <span v-for="month in months" :key="month">{{ month }}</span>
+      <div
+        ref="scrollArea"
+        class="scroll-area"
+        :role="detailed ? 'region' : undefined"
+        :tabindex="detailed ? 0 : undefined"
+        :aria-label="detailed ? 'График по датам, горизонтальная прокрутка' : undefined"
+      >
+        <div class="timeline" :style="{ width: plotWidth }" aria-hidden="true">
+          <svg class="plot" focusable="false">
+            <line
+              v-for="(point, index) in markers.slice(1)"
+              :key="point.date"
+              :x1="markers[index]!.x"
+              :y1="markers[index]!.y"
+              :x2="point.x"
+              :y2="point.y"
+            />
+            <circle v-for="point in markers" :key="point.date" :cx="point.x" :cy="point.y" r="3.5" />
+          </svg>
+          <div class="ticks" :class="{ detailed, sparse: !detailed && ticks.length > 8 }">
+            <span v-for="(tick, index) in ticks" :key="tick.period" :style="{ left: tick.x }">
+              {{ tick.text }}
+              <small v-if="tick.year && (index === 0 || index === ticks.length - 1 || tick.year !== ticks[index - 1]?.year)">
+                {{ tick.year }}
+              </small>
+            </span>
+          </div>
+        </div>
       </div>
     </div>
+    <div v-else class="caption">За этот период нет замеров.</div>
 
     <details>
       <summary>Значения по датам</summary>
-      <table :aria-label="'Годовой пробег за ' + year + ' год'">
+      <table aria-label="Показания одометра и годовой пробег">
         <thead>
           <tr>
             <th scope="col">Дата</th>
@@ -71,10 +138,10 @@ const day = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', ti
           </tr>
         </thead>
         <tbody>
-          <tr v-for="point in entries" :key="point.date">
+          <tr v-for="point in readings" :key="point.date">
             <td><time :datetime="point.date">{{ day.format(new Date(point.date)) }}</time></td>
             <td>{{ km.format(point.odometer) }}</td>
-            <td>{{ km.format(point.annual) }}</td>
+            <td>{{ km.format(annualMileage(point.odometer, point.date)) }}</td>
           </tr>
         </tbody>
       </table>
@@ -101,12 +168,12 @@ h2 {
   font-size: 16px;
   margin: 0;
 }
-.years {
+.zoom {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
 }
-.years button {
+.zoom button {
   background: #fafafa;
   border: 1px solid #ddd;
   border-radius: 8px;
@@ -114,14 +181,17 @@ h2 {
   cursor: pointer;
   padding: 4px 10px;
 }
-.years button[aria-pressed="true"] {
-  background: #505d70;
-  border-color: #505d70;
-  color: #fff;
+.zoom button:disabled {
+  color: #999;
+  cursor: default;
 }
-.years button:focus-visible {
+.zoom button:focus-visible {
   outline: 2px solid #505d70;
   outline-offset: 2px;
+}
+.caption {
+  color: #555;
+  font-size: 13px;
 }
 .graph {
   color: #555;
@@ -138,32 +208,54 @@ h2 {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
+  height: 112px;
   line-height: 0;
+  margin-top: 4px;
 }
-.bars,
-.months {
-  display: grid;
-  grid-template-columns: repeat(12, minmax(0, 1fr));
+.scroll-area {
+  min-width: 0;
+  overflow-x: auto;
 }
-.bars {
-  align-items: end;
+.timeline {
+  padding-top: 4px;
+}
+.plot {
   background: linear-gradient(#eee, #eee) center / 100% 1px no-repeat;
   border-block: 1px solid #ddd;
-  grid-template-rows: 100%;
+  color: #505d70;
+  display: block;
   height: 112px;
+  overflow: visible;
+  width: 100%;
 }
-.bar {
-  background: #505d70;
-  border-radius: 3px 3px 0 0;
-  grid-row: 1;
-  justify-self: center;
-  min-height: 2px;
-  width: 62%;
+.plot line {
+  stroke: currentColor;
+  stroke-width: 2;
 }
-.months {
+.plot circle {
+  fill: currentColor;
+}
+.ticks {
   font-size: 11px;
-  grid-column: 2;
+  height: 38px;
+  margin-top: 5px;
+  position: relative;
+}
+.ticks span {
+  position: absolute;
   text-align: center;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+.ticks.detailed span:first-child {
+  transform: none;
+}
+.ticks.detailed span:last-child {
+  transform: translateX(-100%);
+}
+.ticks small {
+  display: block;
+  font-size: inherit;
 }
 details {
   color: #444;
@@ -187,7 +279,13 @@ td:first-child, th:first-child {
   text-align: left;
 }
 @media (max-width: 450px) {
-  .months span:nth-child(even):not(:last-child) {
+  .ticks.sparse span:first-child {
+    transform: none;
+  }
+  .ticks.sparse span:last-child {
+    transform: translateX(-100%);
+  }
+  .ticks.sparse span:nth-child(even):not(:last-child) {
     visibility: hidden;
   }
 }

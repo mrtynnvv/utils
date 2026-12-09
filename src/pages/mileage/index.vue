@@ -3,7 +3,6 @@ import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import MileageChart from './MileageChart.vue'
 import { annualMileage, elapsedDaysSincePurchase, mileageDate, type MileagePoint } from './mileage'
 
-const DEFAULT_NEXT_SERVICE_ODOM = 29263
 const SERVICE_APPOINTMENT_LEAD_KM = 500
 const IDEAL_ANNUAL_KM = 33333
 const BASE_ODOM = 0
@@ -14,57 +13,57 @@ interface MileageState {
   nextServiceOdometer: number
 }
 
-type MileageUpdate = { odometer?: number; nextServiceOdometer?: number }
+type Action = 'load' | 'odometer' | 'nextServiceOdometer'
 
 const saved = shallowRef<MileageState>()
 const points = computed(() => saved.value?.points ?? [])
 const latest = computed(() => points.value[points.value.length - 1])
-const odometerDraft = ref<number | ''>()
+const odometer = ref<number | ''>('')
 const serviceDraft = ref<number | ''>()
-const odometer = computed({
-  get: () => odometerDraft.value ?? latest.value?.odometer ?? BASE_ODOM,
-  set: (value: number | '') => { odometerDraft.value = value },
-})
 const serviceOdometer = computed({
-  get: () => serviceDraft.value ?? saved.value?.nextServiceOdometer ?? DEFAULT_NEXT_SERVICE_ODOM,
+  get: () => serviceDraft.value ?? saved.value?.nextServiceOdometer ?? '',
   set: (value: number | '') => { serviceDraft.value = value },
 })
 
 const now = ref(new Date())
 const today = computed(() => mileageDate(now.value))
-const pending = ref<'load' | 'save' | null>(null)
+const reading = computed(() => odometer.value === ''
+  ? latest.value
+  : { date: today.value, odometer: odometer.value })
+const pending = ref<Action | null>(null)
 const error = ref('')
-const confirmed = ref(false)
+const confirmation = ref('')
 let request: AbortController | undefined
 let timerId: number | undefined
 
-const changes = computed(() => {
-  const update: MileageUpdate = {}
-  if (serviceOdometer.value !== '' && serviceOdometer.value !== saved.value?.nextServiceOdometer) {
-    update.nextServiceOdometer = serviceOdometer.value
-  }
-  const recordToday = latest.value?.date !== today.value &&
-    (odometerDraft.value !== undefined || update.nextServiceOdometer === undefined)
-  if (odometer.value !== '' && (odometer.value !== (latest.value?.odometer ?? BASE_ODOM) || recordToday)) {
-    update.odometer = odometer.value
-  }
-  return update
-})
+const canSaveReading = computed(() =>
+  typeof odometer.value === 'number' && Number.isSafeInteger(odometer.value) && odometer.value >= 0,
+)
+const canSaveService = computed(() =>
+  typeof serviceOdometer.value === 'number' && Number.isSafeInteger(serviceOdometer.value) &&
+  serviceOdometer.value > 0 && serviceOdometer.value !== saved.value?.nextServiceOdometer,
+)
 
-async function sync(update?: MileageUpdate) {
-  if (pending.value || (update && !Object.keys(update).length)) return
-  pending.value = update ? 'save' : 'load'
+async function sync(action: Action) {
+  if (pending.value) return
+  if (action === 'odometer' && (!saved.value || !canSaveReading.value)) return
+  if (action === 'nextServiceOdometer' && (!saved.value || !canSaveService.value)) return
+
+  pending.value = action
   error.value = ''
-  confirmed.value = false
+  confirmation.value = ''
   const controller = new AbortController()
   request = controller
   const timeout = window.setTimeout(() => controller.abort(), 12_000)
-  const failure = update ? 'Не удалось сохранить изменения.' : 'Не удалось загрузить данные пробега.'
+  const loading = action === 'load'
+  const failure = loading ? 'Не удалось загрузить данные пробега.' : 'Не удалось сохранить изменения.'
   try {
     const response = await fetch(apiUrl, {
-      method: update ? 'PUT' : 'GET',
-      headers: update ? { 'Content-Type': 'application/json' } : undefined,
-      body: update ? JSON.stringify(update) : undefined,
+      method: loading ? 'GET' : 'PUT',
+      headers: loading ? undefined : { 'Content-Type': 'application/json' },
+      body: loading ? undefined : JSON.stringify({
+        [action]: action === 'odometer' ? odometer.value : serviceOdometer.value,
+      }),
       signal: controller.signal,
     })
     if (!response.ok) {
@@ -77,10 +76,12 @@ async function sync(update?: MileageUpdate) {
       throw new Error()
     }
     saved.value = state
-    if (update) {
-      odometerDraft.value = undefined
+    if (action === 'odometer') {
+      odometer.value = ''
+      confirmation.value = 'Показание сохранено.'
+    } else if (action === 'nextServiceOdometer') {
       serviceDraft.value = undefined
-      confirmed.value = true
+      confirmation.value = 'Пробег следующего ТО сохранён.'
     }
   } catch {
     error.value = failure
@@ -92,7 +93,7 @@ async function sync(update?: MileageUpdate) {
 }
 
 onMounted(() => {
-  void sync()
+  void sync('load')
   timerId = window.setInterval(() => (now.value = new Date()), 60_000)
 })
 
@@ -101,20 +102,21 @@ onUnmounted(() => {
   request?.abort()
 })
 
-const elapsedDays = computed(() => elapsedDaysSincePurchase(today.value))
-const deltaKm = computed(() => Number(odometer.value) - BASE_ODOM)
-const annualized = computed(() => annualMileage(Math.max(0, deltaKm.value), today.value))
+const readingDate = computed(() => reading.value?.date ?? today.value)
+const elapsedDays = computed(() => elapsedDaysSincePurchase(readingDate.value))
+const deltaKm = computed(() => (reading.value?.odometer ?? BASE_ODOM) - BASE_ODOM)
+const annualized = computed(() => annualMileage(Math.max(0, deltaKm.value), readingDate.value))
 const avgPerDay = computed(() => annualized.value / 365)
 
 const idealPerDay = computed<number>(() => IDEAL_ANNUAL_KM / 365)
 
 const idealPerMonth = computed<number>(() => IDEAL_ANNUAL_KM / 12)
 
-const idealOdomToday = computed<number>(() => {
+const idealOdom = computed<number>(() => {
   return BASE_ODOM + idealPerDay.value * elapsedDays.value
 })
 
-const idealDiffKm = computed<number>(() => Number(odometer.value) - idealOdomToday.value)
+const idealDiffKm = computed<number>(() => (reading.value?.odometer ?? BASE_ODOM) - idealOdom.value)
 
 const idealDiffAbsKm = computed<number>(() => Math.abs(idealDiffKm.value))
 
@@ -140,16 +142,16 @@ function forecastDateByKmLeft(kmLeft: number): Date | null {
   if (daily <= 0 || kmLeft <= 0) return null
 
   const daysLeft = kmLeft / daily
-  const date = new Date(today.value)
+  const date = new Date(readingDate.value)
   date.setUTCDate(date.getUTCDate() + Math.ceil(daysLeft))
   return Number.isFinite(date.getTime()) ? date : null
 }
 
 function forecastDateText(targetOdom: number | '' | null): string {
-  if (targetOdom === '' || targetOdom === null || odometer.value === '') return '—'
-  const kmLeft = targetOdom - odometer.value
+  if (targetOdom === '' || targetOdom === null || !reading.value) return '—'
+  const kmLeft = targetOdom - reading.value.odometer
   if (kmLeft < 0) return 'уже пройдено'
-  if (kmLeft === 0) return 'сегодня'
+  if (kmLeft === 0) return readingDate.value === today.value ? 'сегодня' : fmtDate(new Date(readingDate.value))
 
   const date = forecastDateByKmLeft(kmLeft)
   return date ? fmtDate(date) : 'недостаточно данных'
@@ -184,7 +186,7 @@ function fmtDate(d: Date): string {
     <div class="panel">
       <h1 class="title">Годовой пробег</h1>
 
-      <form class="fields" @submit.prevent="sync(saved ? changes : undefined)" @input="confirmed = false">
+      <form class="fields" @submit.prevent="sync('odometer')" @input="confirmation = ''">
         <label class="field">
           <span class="label">Текущий пробег, км</span>
           <input
@@ -194,10 +196,20 @@ function fmtDate(d: Date): string {
             inputmode="numeric"
             min="0"
             required
-            :readonly="pending === 'save'"
+            autocomplete="off"
+            :readonly="pending === 'odometer'"
             placeholder="Введите текущий пробег"
           />
         </label>
+        <button class="save" type="submit" :disabled="!!pending || !saved || !canSaveReading">
+          {{ pending === 'odometer' ? 'Сохранение…' : 'Сохранить пробег' }}
+        </button>
+        <p v-if="latest" class="last-reading">
+          Последнее показание: {{ fmt(latest.odometer) }} км · {{ fmtDate(new Date(latest.date)) }}
+        </p>
+      </form>
+
+      <form class="fields" @submit.prevent="sync('nextServiceOdometer')" @input="confirmation = ''">
         <label class="field">
           <span class="label">Пробег следующего ТО, км</span>
           <input
@@ -207,28 +219,28 @@ function fmtDate(d: Date): string {
             inputmode="numeric"
             min="1"
             required
-            :readonly="pending === 'save'"
+            :readonly="pending === 'nextServiceOdometer'"
           />
         </label>
-        <button
-          class="save"
-          type="submit"
-          :formnovalidate="!saved"
-          :disabled="!!pending || (!!saved && !Object.keys(changes).length)"
-        >
-          {{ pending === 'load' ? 'Загрузка…' : pending === 'save' ? 'Сохранение…' : saved ? 'Сохранить' : 'Повторить загрузку' }}
+        <button class="save" type="submit" :disabled="!!pending || !saved || !canSaveService">
+          {{ pending === 'nextServiceOdometer' ? 'Сохранение…' : 'Сохранить ТО' }}
         </button>
-        <p class="feedback" :class="{ warn: error }" role="status">{{ error || (confirmed ? 'Сохранено.' : '') }}</p>
       </form>
+      <p class="feedback" :class="{ warn: error }" role="status">
+        {{ error || confirmation || (pending === 'load' ? 'Загрузка…' : '') }}
+      </p>
+      <button v-if="!saved && error" class="save" type="button" @click="sync('load')">
+        Повторить загрузку
+      </button>
 
-      <div class="meta">
+      <div v-if="reading" class="meta">
         <div>Точка отсчёта: 29 декабря 2025 — {{ fmt(BASE_ODOM) }} км</div>
         <div>Прошло дней: {{ fmt1(elapsedDays) }}</div>
         <div>
           Идеал: {{ fmt(IDEAL_ANNUAL_KM) }} км/год ({{ fmt(idealPerMonth) }} км/мес,
           {{ fmt1(idealPerDay) }} км/день)
         </div>
-        <div>По плану на сегодня: {{ fmt(idealOdomToday) }} км</div>
+        <div>По плану на {{ readingDate === today ? 'сегодня' : fmtDate(new Date(readingDate)) }}: {{ fmt(idealOdom) }} км</div>
         <div :class="{ warn: idealDiffKm > 0 }">
           {{ idealDiffLabel }}<template v-if="idealDiffKm !== 0">: {{ fmt(idealDiffAbsKm) }} км</template>
           <template v-if="idealRestDays > 0"> (не ездить {{ idealRestDays }} дней)</template>
@@ -236,12 +248,12 @@ function fmtDate(d: Date): string {
         <div v-if="deltaKm < 0" class="warn">Текущий пробег меньше точки отсчёта</div>
       </div>
 
-      <div class="result">
+      <div v-if="reading" class="result">
         <div class="value">{{ fmt(annualized) }}</div>
         <div class="suffix">км/год</div>
       </div>
 
-      <div class="sub">Среднесуточный: {{ fmt1(avgPerDay) }} км/день</div>
+      <div v-if="reading" class="sub">Среднесуточный: {{ fmt1(avgPerDay) }} км/день</div>
 
       <div class="dates">
         <div class="date-row">
@@ -257,7 +269,7 @@ function fmtDate(d: Date): string {
         </div>
       </div>
 
-      <MileageChart :points="points" />
+      <MileageChart :points="points" :today="today" />
     </div>
   </main>
 </template>
@@ -333,6 +345,12 @@ function fmtDate(d: Date): string {
 .save:disabled {
   background: #666;
   cursor: default;
+}
+
+.last-reading {
+  color: #666;
+  font-size: 13px;
+  margin: 0;
 }
 
 .feedback {
