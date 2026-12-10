@@ -33,7 +33,8 @@ export function createInterviewQuestions(options: {
     try {
       while (!controller.signal.aborted) {
         const next = turns[0]
-        if (state !== 'listening' && (speaking || pendingTranscripts)) return
+        // Once the next turn is known to be independent, later speech cannot extend this question.
+        if (state === 'ready' && !next && (speaking || pendingTranscripts)) return
         if (state === 'separate' || (state === 'ready' && !next)) {
           if (!options.canSend()) return
           if (!(await options.send(context))) {

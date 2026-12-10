@@ -88,3 +88,56 @@ test('stopping a session cancels classification and suppresses a late answer', a
   await setImmediate()
   assert.deepEqual(sent, [])
 })
+
+test('a confirmed independent question can be sent while a later turn is transcribing', async () => {
+  const second = 'Для чего нужен кэш?'
+  const third = 'Зачем нужна очередь?'
+  const firstDecision = Promise.withResolvers()
+  const comparison = Promise.withResolvers()
+  const compared = []
+  const sent = []
+  let busy = true
+  const listener = createInterviewQuestions({
+    async classify(text, _signal, extra) {
+      if (extra) {
+        compared.push([text, extra])
+        return text === question ? comparison.promise : 'separate'
+      }
+      return text === question ? firstDecision.promise : 'answer'
+    },
+    canSend: () => !busy,
+    async send(text) {
+      sent.push(text)
+      return true
+    },
+    consume() {},
+    fail: assert.fail,
+  })
+
+  for (const text of [question, second]) {
+    listener.onActivity(true)
+    listener.onActivity(false)
+    listener.append(text)
+    listener.onPause()
+  }
+  listener.onActivity(true)
+  firstDecision.resolve('answer')
+  await setImmediate()
+  assert.deepEqual(compared, [[question, second]])
+
+  comparison.resolve('separate')
+  await setImmediate()
+  assert.deepEqual(sent, [])
+
+  listener.onActivity(false)
+  busy = false
+  await listener.processPending()
+  assert.deepEqual(sent, [question])
+
+  listener.append(third)
+  listener.onPause()
+  await setImmediate()
+  await listener.processPending()
+  assert.deepEqual(compared, [[question, second], [second, third]])
+  assert.deepEqual(sent, [question, second, third])
+})
