@@ -47,7 +47,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 
 const channels = ['system', 'ai', 'chat'] as const
 const labels = [
-  'Граница между звуком компьютера и ИИ',
+  'Граница между автоответами и чатом с ИИ',
   'Граница между ИИ и чатом вдвоём',
 ]
 const key = 'help-sobes.split-v2'
@@ -79,9 +79,7 @@ const sizes = computed(() => {
   const [first, second] = boundaries.value
   return [first, second - first, 100 - second] as const
 })
-const settingsPane = computed(() =>
-  sizes.value[1] > 0 ? 1 : sizes.value[0] > 0 ? 0 : 2,
-)
+const settingsPane = computed(() => (sizes.value[1] > 0 ? 1 : 2))
 const panes = ref<HTMLElement | null>(null)
 const portrait = window.matchMedia(
   '(max-width: 900px) and (orientation: portrait), (max-width: 480px)',

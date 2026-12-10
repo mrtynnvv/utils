@@ -5,21 +5,16 @@ import {
   provide,
   shallowRef,
   type InjectionKey,
-  type ShallowRef,
 } from 'vue'
 
-type DisplaySources = {
-  dictation: ShallowRef<MediaStream | undefined>
-  broadcast: ShallowRef<MediaStream | undefined>
-}
-
-const roomSources: InjectionKey<DisplaySources> = Symbol('room-display-sources')
+const roomSources: InjectionKey<ReturnType<typeof createDisplaySources>> =
+  Symbol('room-display-sources')
 
 export function useRoomDisplaySources() {
-  return inject(roomSources, undefined)
+  return inject(roomSources, undefined) ?? createDisplaySources()
 }
 
-export const displayAudioOptions = {
+const displayAudioOptions = {
   audio: { channelCount: 1, suppressLocalAudioPlayback: false },
   video: { displaySurface: 'browser', frameRate: 1 },
   systemAudio: 'include',
@@ -45,11 +40,66 @@ function audioTrack(stream?: MediaStream) {
   return stream?.getAudioTracks().find((track) => track.readyState === 'live')
 }
 
-export function provideRoomCapture() {
-  const sources: DisplaySources = {
-    dictation: shallowRef(),
-    broadcast: shallowRef(),
+function createDisplaySources() {
+  const dictation = shallowRef<MediaStream>()
+  const broadcast = shallowRef<MediaStream>()
+  const waiting = new Set<AbortSignal>()
+  let choosing: Promise<void> | undefined
+
+  function release() {
+    const stream = dictation.value
+    dictation.value = undefined
+    for (const track of stream?.getTracks() ?? []) {
+      track.removeEventListener('ended', release)
+      track.stop()
+    }
   }
+
+  function keep(stream: MediaStream) {
+    for (const track of stream.getTracks()) {
+      track.enabled = false
+      track.addEventListener('ended', release)
+    }
+    dictation.value = stream
+  }
+
+  function cloneAudio() {
+    if (!dictation.value && broadcast.value) keep(broadcast.value.clone())
+    const track = audioTrack(dictation.value)
+    return new MediaStream(track ? [track.clone()] : [])
+  }
+
+  async function select(signal: AbortSignal) {
+    if (dictation.value || broadcast.value) return true
+    waiting.add(signal)
+    try {
+      choosing ??= navigator.mediaDevices
+        .getDisplayMedia(displayAudioOptions)
+        .then((stream) => {
+          const wanted = [...waiting].some((request) => !request.aborted)
+          if (wanted && !dictation.value && audioTrack(stream)) keep(stream)
+          else stream.getTracks().forEach((track) => track.stop())
+        })
+        .finally(() => {
+          choosing = undefined
+        })
+      await choosing
+      return !signal.aborted && !!dictation.value
+    } finally {
+      waiting.delete(signal)
+    }
+  }
+
+  onMounted(() => window.addEventListener('pagehide', release))
+  onUnmounted(() => {
+    window.removeEventListener('pagehide', release)
+    release()
+  })
+  return { dictation, broadcast, cloneAudio, select }
+}
+
+export function provideRoomCapture() {
+  const sources = createDisplaySources()
   provide(roomSources, sources)
   let active: Capture | undefined
 
@@ -199,9 +249,9 @@ export function provideRoomCapture() {
       const system = previousAudio ?? audioTrack(screen)
       if (!system || system.readyState !== 'live')
         throw new Error(
-          'Источник не передал звук компьютера. Включите передачу аудио при выборе экрана или сначала выберите вкладку со звуком в чате «Звук компьютера».',
+          'Источник не передал звук компьютера. Включите передачу аудио при выборе экрана или выберите вкладку со звуком кнопкой динамика в чате с ИИ.',
         )
-      // Dictation mutes its own track on pause. Keep a separate track for the listener.
+      // The broadcast owns its track independently of the room's selected source.
       const computer = system.clone()
       current.tracks.add(computer)
       computer.enabled = true

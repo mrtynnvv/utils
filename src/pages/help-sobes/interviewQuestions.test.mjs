@@ -33,7 +33,6 @@ for (const { continuation, decision, expected } of [
         sent.push(text)
         return true
       },
-      consume() {},
       fail: assert.fail,
     })
 
@@ -74,7 +73,6 @@ test('stopping a session cancels classification and suppresses a late answer', a
       sent.push(text)
       return true
     },
-    consume() {},
     fail: assert.fail,
   })
 
@@ -110,7 +108,6 @@ test('a confirmed independent question can be sent while a later turn is transcr
       sent.push(text)
       return true
     },
-    consume() {},
     fail: assert.fail,
   })
 

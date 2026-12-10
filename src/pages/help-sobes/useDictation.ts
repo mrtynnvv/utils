@@ -1,7 +1,7 @@
-import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
 import recorderUrl from './dictation.worklet.js?url&no-inline'
-import { displayAudioOptions, useRoomDisplaySources } from './useBroadcastMedia'
+import { useRoomDisplaySources } from './useBroadcastMedia'
 
 export type Transcribe = (audio: Blob, signal: AbortSignal) => Promise<string>
 
@@ -63,38 +63,22 @@ export function useDictation(
   >('idle')
   const error = ref('')
   const roomSources = display ? useRoomDisplaySources() : undefined
-  const displayStream = roomSources?.dictation ?? shallowRef<MediaStream>()
   const displayReady = computed(
-    () => !!(displayStream.value || roomSources?.broadcast.value),
+    () => !!(roomSources?.dictation.value || roomSources?.broadcast.value),
   )
-  let selection: symbol | undefined
+  let selection: AbortController | undefined
   let session: Session | undefined
 
-  function releaseDisplay() {
-    const stream = displayStream.value
-    displayStream.value = undefined
-    for (const track of stream?.getTracks() ?? []) {
-      track.removeEventListener('ended', displayEnded)
-      track.stop()
-    }
-  }
-
-  function displayEnded() {
-    releaseDisplay()
-    error.value = 'Передача звука завершена.'
-    void finish()
-  }
-
-  function keepDisplay(stream: MediaStream) {
-    displayStream.value = stream
-    for (const track of stream.getTracks()) {
-      track.enabled = false
-      track.addEventListener('ended', displayEnded)
-    }
-  }
+  if (roomSources)
+    watch(roomSources.dictation, (stream) => {
+      if (!stream && (phase.value === 'starting' || phase.value === 'recording')) {
+        error.value = 'Передача звука завершена.'
+        void finish()
+      }
+    })
 
   async function selectDisplay() {
-    if (!display || displayReady.value || phase.value !== 'idle') return
+    if (!roomSources || phase.value !== 'idle') return
     error.value = ''
     if (
       !navigator.mediaDevices?.getDisplayMedia ||
@@ -105,29 +89,20 @@ export function useDictation(
         'Этот браузер не поддерживает захват звука вкладки или экрана.'
       return
     }
-    const request = Symbol()
+    const request = new AbortController()
     selection = request
     phase.value = 'selecting'
     try {
-      const stream =
-        await navigator.mediaDevices.getDisplayMedia(displayAudioOptions)
-      if (selection !== request) {
-        stream.getTracks().forEach((track) => track.stop())
-        return
-      }
-      if (
-        !stream.getAudioTracks().some((track) => track.readyState === 'live')
-      ) {
-        stream.getTracks().forEach((track) => track.stop())
+      const ready = await roomSources.select(request.signal)
+      if (selection !== request) return
+      if (!ready) {
         error.value =
           'Источник не передал звук. Выберите вкладку или экран и включите в окне выбора передачу аудио.'
         return
       }
-      keepDisplay(stream)
       return true
     } catch (reason) {
       if (selection !== request) return
-      releaseDisplay()
       error.value =
         reason instanceof Error && reason.name === 'NotAllowedError'
           ? 'Передача звука не разрешена. Выберите источник и подтвердите доступ в браузере.'
@@ -142,8 +117,7 @@ export function useDictation(
 
   function stopInput(current: Session) {
     for (const track of current.stream?.getTracks() ?? []) {
-      if (display) track.enabled = false
-      else track.stop()
+      track.stop()
     }
   }
 
@@ -157,6 +131,7 @@ export function useDictation(
 
   function cancel() {
     if (selection) {
+      selection.abort()
       selection = undefined
       phase.value = 'idle'
     }
@@ -178,11 +153,6 @@ export function useDictation(
 
   async function start() {
     if (phase.value !== 'idle' || (display && !displayReady.value)) return
-    // If broadcasting chose the audio source first, hold our own tracks so the
-    // speaker shortcut and the broadcast's stop button remain independent.
-    if (!displayStream.value && roomSources?.broadcast.value) {
-      keepDisplay(roomSources.broadcast.value.clone())
-    }
     error.value = ''
     if (
       (!display && !navigator.mediaDevices?.getUserMedia) ||
@@ -213,15 +183,15 @@ export function useDictation(
     session = current
     phase.value = 'starting'
     try {
-      const capture = displayStream.value
-        ? Promise.resolve(displayStream.value)
+      // Each recorder owns its audio track and can stop independently.
+      const capture = roomSources
+        ? Promise.resolve(roomSources.cloneAudio())
         : navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } })
       const [stream] = await Promise.all([
         capture.then((stream) => {
           if (session === current) {
             current.stream = stream
-          } else if (!display)
-            stream.getTracks().forEach((track) => track.stop())
+          } else stream.getTracks().forEach((track) => track.stop())
           return stream
         }),
         context.resume(),
@@ -232,7 +202,6 @@ export function useDictation(
         .getAudioTracks()
         .find((track) => track.readyState === 'live')
       if (!audioTrack) {
-        if (display) releaseDisplay()
         fail(
           current,
           new Error(
@@ -345,15 +314,10 @@ export function useDictation(
     return current.finish
   }
 
-  function leave() {
-    cancel()
-    releaseDisplay()
-  }
-
-  onMounted(() => window.addEventListener('pagehide', leave))
+  onMounted(() => window.addEventListener('pagehide', cancel))
   onUnmounted(() => {
-    window.removeEventListener('pagehide', leave)
-    leave()
+    window.removeEventListener('pagehide', cancel)
+    cancel()
   })
   return {
     phase,

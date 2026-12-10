@@ -397,8 +397,8 @@ const panels = computed(
     [
       {
         channel: 'system',
-        title: 'Звук компьютера',
-        placeholder: 'Вопрос по звуку компьютера',
+        title: 'Автоответы',
+        placeholder: undefined,
         messages: systemMessages.value,
         busy: systemBusy.value,
         peers: systemPeerSelections.value,
@@ -433,7 +433,7 @@ const historyActions = computed(
       { channel: 'ai', label: 'ИИ', count: aiMessages.value.length },
       {
         channel: 'system',
-        label: 'чата «Звук компьютера»',
+        label: 'чата «Автоответы»',
         count: systemMessages.value.length,
       },
     ] as const,

@@ -80,32 +80,5 @@ export function createDictationDraft(initialText: string) {
     )
   }
 
-  function rollback(field: HTMLTextAreaElement) {
-    edited(field)
-    const direction = field.selectionDirection
-    let end = origins.length
-    while (end > 0) {
-      let start = end
-      while (start > 0 && origins[start - 1] === 'dictated') start--
-      if (start < end) {
-        const space = text.slice(start, end).search(/\s/)
-        if (
-          space >= 0 &&
-          /[\p{L}\p{M}\p{N}_]$/u.test(text.slice(0, start)) &&
-          /^[\p{L}\p{M}\p{N}_]/u.test(text.slice(end))
-        ) {
-          // Keep the original separator between surviving words and its caret position.
-          const keep = start + space
-          field.setRangeText('', keep + 1, end, 'preserve')
-          field.setRangeText('', start, keep, 'preserve')
-        } else field.setRangeText('', start, end, 'preserve')
-      }
-      end = start - 1
-    }
-    field.setSelectionRange(field.selectionStart, field.selectionEnd, direction)
-    text = field.value
-    origins = Array<Origin>(text.length).fill('typed')
-  }
-
-  return { beforeEdit, edited, appended, hasTranscript, rollback }
+  return { beforeEdit, edited, appended, hasTranscript }
 }

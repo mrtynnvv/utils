@@ -8,7 +8,6 @@ export function createInterviewQuestions(options: {
   classify: ClassifyQuestion
   canSend: () => boolean
   send: (text: string) => Promise<boolean>
-  consume: (text: string) => void
   fail: (error: unknown) => void
 }) {
   const controller = new AbortController()
@@ -45,7 +44,6 @@ export function createInterviewQuestions(options: {
             }
             return
           }
-          options.consume(context)
           context = ''
           state = 'listening'
           continue
@@ -64,8 +62,7 @@ export function createInterviewQuestions(options: {
         }
         turns.shift()
         if (combined.length > 8000 && decision !== 'ignore')
-          throw new Error('Вопрос длиннее 8000 символов. Сократите черновик.')
-        if (decision === 'ignore') options.consume(combined)
+          throw new Error('Вопрос длиннее 8000 символов. Задайте вопрос короче.')
         context = decision === 'ignore' ? '' : combined
         state = decision === 'answer' ? 'ready' : 'listening'
       }
