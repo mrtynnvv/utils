@@ -373,7 +373,11 @@ export function useRoom() {
     disconnect()
   })
 
-  async function request(path: string, init: RequestInit) {
+  async function request(
+    path: string,
+    init: RequestInit,
+    { allowConflict = false } = {},
+  ) {
     if (!connected.value) throw new Error('Подождите подключения к комнате.')
     let response: Response
     try {
@@ -382,7 +386,7 @@ export function useRoom() {
       if (init.signal?.aborted) throw error
       throw new Error('Не удалось связаться с сервером.')
     }
-    if (!response.ok) {
+    if (!response.ok && !(allowConflict && response.status === 409)) {
       if (response.status === 413 && path === '/transcriptions')
         throw new Error('Аудиофрагмент слишком большой.')
       if (

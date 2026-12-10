@@ -55,6 +55,7 @@ export function useDictation(
   transcribe: Transcribe,
   append: (text: string) => void,
   source: 'microphone' | 'display' = 'microphone',
+  boundaries?: { onActivity: (speaking: boolean) => void; onPause: () => void },
 ) {
   const display = source === 'display'
   const phase = ref<
@@ -246,14 +247,25 @@ export function useDictation(
         numberOfOutputs: 0,
         channelCount: 1,
         channelCountMode: 'explicit',
+        processorOptions: { detectPauses: display && !!boundaries },
       })
       current.recorder = recorder
       recorder.port.onmessage = ({
         data,
-      }: MessageEvent<Float32Array | string>) => {
+      }: MessageEvent<Float32Array | 'speech' | 'pause' | 'stopped'>) => {
         if (session !== current) return
         if (typeof data === 'string') {
           if (data === 'stopped') current.stopped()
+          else if (boundaries && phase.value === 'recording') {
+            boundaries.onActivity(data === 'speech')
+            if (data === 'pause') {
+              // Report this boundary after its transcript, without blocking subsequent audio.
+              void current.queue.then(() => {
+                if (session === current && phase.value === 'recording')
+                  boundaries.onPause()
+              })
+            }
+          }
           return
         }
         const audio = encodeWav(data, context.sampleRate)

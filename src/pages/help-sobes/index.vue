@@ -23,6 +23,12 @@
           :transcribe="
             panel.channel === 'chat' ? undefined : transcribeDictation
           "
+          :classify-question="
+            panel.channel === 'system' ? classifyQuestion : undefined
+          "
+          :send-automatic-question="
+            panel.channel === 'system' ? sendAutomaticQuestion : undefined
+          "
           :peer-selections="panel.peers"
           :saved-selections="panel.marks"
           :mark-error="panel.channel === 'chat' ? undefined : markError"
@@ -577,6 +583,48 @@ async function transcribeDictation(audio: Blob, signal: AbortSignal) {
   return text
 }
 
+async function classifyQuestion(
+  text: string,
+  signal: AbortSignal,
+  continuation?: string,
+) {
+  // The answer model can resolve an explicit follow-up against the preceding room turn.
+  if (
+    !continuation &&
+    systemMessages.value.length &&
+    /^(?:а\s+)?(?:почему|зачем)\?$/iu.test(text)
+  )
+    return 'answer' as const
+  const response = await request('/question-boundary', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, continuation }),
+    signal,
+  })
+  const decision: unknown = (await response.json())?.decision
+  if (continuation && decision === 'separate') return decision
+  if (decision !== 'answer' && decision !== 'wait' && decision !== 'ignore')
+    throw new Error('Сервер не вернул решение по вопросу.')
+  return decision
+}
+
+async function sendAutomaticQuestion(text: string) {
+  const response = await postText('system', text, true)
+  return response.status !== 409
+}
+
+function postText(channel: Channel, text: string, onlyIfIdle?: boolean) {
+  return request(
+    '/messages',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ channel, text, author: me, onlyIfIdle }),
+    },
+    { allowConflict: onlyIfIdle },
+  )
+}
+
 async function sendMessage(channel: Channel, text: string, images: File[]) {
   if (images.length) {
     const form = new FormData()
@@ -587,11 +635,7 @@ async function sendMessage(channel: Channel, text: string, images: File[]) {
     await request('/messages', { method: 'POST', body: form })
     return
   }
-  await request('/messages', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ channel, text, author: me }),
-  })
+  await postText(channel, text)
 }
 
 async function resetHistory(action: (typeof historyActions.value)[number]) {

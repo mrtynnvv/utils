@@ -1,6 +1,6 @@
 // Микрофон работает непрерывно, а каждая фраза уходит на распознавание отдельно.
 class DictationProcessor extends AudioWorkletProcessor {
-  constructor() {
+  constructor(options = {}) {
     super()
     this.frames = []
     this.length = 0
@@ -8,6 +8,9 @@ class DictationProcessor extends AudioWorkletProcessor {
     this.voicedRun = 0
     this.longestRun = 0
     this.silence = 0
+    this.detectPauses = options.processorOptions?.detectPauses
+    // В отличие от silence, этот счётчик сохраняется между фрагментами распознавания.
+    this.quietSamples = null
     this.active = true
     this.port.onmessage = ({ data }) => {
       if (data === 'stop') {
@@ -48,6 +51,19 @@ class DictationProcessor extends AudioWorkletProcessor {
       this.length >= sampleRate * 7
     )
       this.flush()
+
+    if (this.detectPauses) {
+      if (audible) {
+        if (this.quietSamples === null) this.port.postMessage('speech')
+        this.quietSamples = 0
+      } else if (this.quietSamples !== null) {
+        this.quietSamples += input.length
+        if (this.quietSamples >= sampleRate * 1.6) {
+          this.quietSamples = null
+          this.port.postMessage('pause')
+        }
+      }
+    }
     return true
   }
 

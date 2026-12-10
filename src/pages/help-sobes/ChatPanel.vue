@@ -126,7 +126,7 @@
           :placeholder="placeholder"
           :aria-label="placeholder"
           @beforeinput="input && recordedDraft?.beforeEdit(input)"
-          @input="input && recordedDraft?.edited(input)"
+          @input="editDraft"
           @keydown.enter="handleEnter"
           @compositionstart="beginComposition"
           @compositionend="endComposition"
@@ -201,9 +201,11 @@
         >
           <strong>⌥ Option + X / Ч</strong>
           <span v-if="needsSource">Сначала выбери источник звука.</span>
-          Нажми, чтобы начать запись. Нажми ещё раз, чтобы остановить её и
-          отправить вопрос. Пока идёт распознавание, повторное нажатие отменит
-          этот вопрос и начнёт новую запись.
+          Начни запись с пустым черновиком для автоответов. Чат дождётся
+          законченного вопроса и продолжит слушать. При редактировании или
+          добавлении вложения отправка становится ручной. Повторное нажатие
+          остановит запись и отправит черновик. Пока идёт распознавание,
+          повторное нажатие отменит этот вопрос и начнёт новую запись.
           <span>Щелчок по кнопке остановки оставит текст в черновике.</span>
         </span>
         <button
@@ -236,6 +238,10 @@ import {
 import AssistantReply from './AssistantReply.vue'
 import AuthorLabel from './AuthorLabel.vue'
 import { createDictationDraft } from './dictationDraft'
+import {
+  createInterviewQuestions,
+  type ClassifyQuestion,
+} from './interviewQuestions'
 import { useDictation, type Transcribe } from './useDictation'
 import { usePastedImages } from './usePastedImages'
 import type { Channel, RoomMessage, RoomSelection } from './useRoom'
@@ -255,6 +261,8 @@ const props = defineProps<{
   busy?: boolean
   peerSelections?: ReadonlyMap<string, RoomSelection>
   transcribe?: Transcribe
+  classifyQuestion?: ClassifyQuestion
+  sendAutomaticQuestion?: (text: string) => Promise<boolean>
   savedSelections?: readonly RoomSelection[]
   markError?: string
   publishSelection?: (range: RoomSelection | null) => void
@@ -280,14 +288,27 @@ if (props.channel !== 'chat')
 const input = ref<HTMLTextAreaElement | null>(null)
 const draft = ref('')
 let recordedDraft: ReturnType<typeof createDictationDraft> | undefined
+let interview: ReturnType<typeof createInterviewQuestions> | undefined
+const autoPosting = ref(false)
 let composition: Promise<void> | undefined
 let resolveComposition: (() => void) | undefined
 let afterComposition = ''
 
 function beginComposition() {
+  stopInterview()
   composition ??= new Promise<void>((resolve) => {
     resolveComposition = resolve
   })
+}
+
+function stopInterview() {
+  interview?.stop()
+  interview = undefined
+}
+
+function editDraft() {
+  stopInterview()
+  if (input.value) recordedDraft?.edited(input.value)
 }
 
 function appendPhrase(text: string) {
@@ -305,6 +326,7 @@ function appendPhrase(text: string) {
     field.setSelectionRange(selectionStart, selectionEnd, selectionDirection)
   recordedDraft?.appended(field.value, end)
   draft.value = field.value
+  interview?.append(text)
 }
 
 function endComposition() {
@@ -327,13 +349,19 @@ const {
   (audio, signal) => props.transcribe!(audio, signal),
   appendPhrase,
   props.channel === 'system' ? 'display' : 'microphone',
+  props.channel === 'system'
+    ? {
+        onActivity: (speaking) => interview?.onActivity(speaking),
+        onPause: () => interview?.onPause(),
+      }
+    : undefined,
 )
 const needsSource = computed(
   () =>
     props.channel === 'system' && !displayReady.value && phase.value === 'idle',
 )
 const submission = ref<{ awaitingRecording: boolean; posting: boolean }>()
-const sending = computed(() => !!submission.value)
+const sending = computed(() => !!submission.value || autoPosting.value)
 const canRestart = computed(
   () =>
     props.channel === 'system' &&
@@ -344,8 +372,9 @@ const canRestart = computed(
 )
 const recordingDisabled = computed(
   () =>
-    (!canRestart.value && (sending.value || phase.value === 'finishing')) ||
-    (!props.connected && phase.value === 'idle'),
+    (!canRestart.value &&
+      (!!submission.value || phase.value === 'finishing')) ||
+    (phase.value === 'idle' && (!props.connected || autoPosting.value)),
 )
 const dictationLabel = computed(
   () =>
@@ -386,11 +415,18 @@ async function toggleRecording(fromButton: boolean) {
     }
   }
   if (phase.value === 'idle') {
-    if (props.channel === 'system')
+    if (props.channel === 'system') {
       recordedDraft = createDictationDraft(input.value?.value ?? draft.value)
+      startInterview()
+    }
     if (fromButton) input.value?.focus({ preventScroll: true })
     void start()
-  } else if (!fromButton && phase.value === 'recording' && !props.disabled) {
+  } else if (
+    !fromButton &&
+    phase.value === 'recording' &&
+    !props.disabled &&
+    !autoPosting.value
+  ) {
     void submit(true)
   } else void finish()
 }
@@ -413,6 +449,7 @@ if (props.channel === 'system') {
     if (!event.repeat && !recordingDisabled.value) void toggleRecording(false)
   }
   function leave() {
+    stopInterview()
     submission.value = undefined
     if (composition) endComposition()
   }
@@ -449,6 +486,85 @@ const { images, preparing, paste, discard, finishPreparing } =
   usePastedImages(sendError)
 const fullAnswers = reactive(new Set<number>())
 let awaitingOwnPost = false
+
+function startInterview() {
+  stopInterview()
+  const sendQuestion = props.sendAutomaticQuestion
+  if (
+    !props.classifyQuestion ||
+    !sendQuestion ||
+    draft.value ||
+    preparing.value ||
+    images.value.length ||
+    composition
+  )
+    return
+  const recording = recordedDraft
+  interview = createInterviewQuestions({
+    classify: props.classifyQuestion,
+    canSend: () =>
+      phase.value === 'recording' &&
+      !props.collapsed &&
+      !props.disabled &&
+      !props.busy &&
+      !sending.value,
+    async send(text) {
+      autoPosting.value = true
+      awaitingOwnPost = true
+      let sent = false
+      try {
+        sent = await sendQuestion(text)
+        return sent
+      } finally {
+        if (!sent) awaitingOwnPost = false
+        autoPosting.value = false
+      }
+    },
+    consume(text) {
+      const field = input.value
+      if (
+        !field ||
+        recordedDraft !== recording ||
+        (field.value !== text && !field.value.startsWith(text + ' '))
+      )
+        return
+      // Later audio can already be visible while this turn is being checked.
+      field.setRangeText(
+        '',
+        0,
+        Math.min(text.length + 1, field.value.length),
+        'preserve',
+      )
+      recordedDraft?.edited(field)
+      draft.value = field.value
+    },
+    fail(error) {
+      interview = undefined
+      const message =
+        error instanceof Error ? error.message : 'Не удалось проверить вопрос.'
+      sendError.value = message + ' Черновик можно отправить вручную.'
+    },
+  })
+}
+
+watch(
+  phase,
+  (value) => {
+    if (value === 'idle' || value === 'finishing') stopInterview()
+  },
+  { flush: 'sync' },
+)
+watch(
+  [preparing, () => images.value.length],
+  ([count, length]) => {
+    if (count || length) stopInterview()
+  },
+  { flush: 'sync' },
+)
+watch(
+  [() => props.busy, () => props.disabled],
+  () => void interview?.processPending(),
+)
 
 function presenceFor(author?: string) {
   if (author === 'assistant') return undefined
