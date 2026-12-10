@@ -129,7 +129,13 @@
         :busy="busy"
         :disabled="disabled"
         :collapsed="collapsed"
-      />
+        v-slot="{ text }"
+      >
+        <div class="message own">
+          <AuthorLabel class="sender" name="Я" :presence="presenceFor(me)" />
+          <p class="body">{{ text }}</p>
+        </div>
+      </AutoAnswers>
       <form v-if="channel !== 'system'" @submit.prevent="submit()">
         <textarea
           ref="input"
