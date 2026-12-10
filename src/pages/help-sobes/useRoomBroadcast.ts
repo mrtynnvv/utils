@@ -1,6 +1,7 @@
 import { computed, ref, shallowRef } from 'vue'
 
 export type BroadcastPhase = 'idle' | 'starting' | 'live' | 'watching'
+const localHostKey = 'help-sobes.broadcast-host'
 type Signal =
   | { description: RTCSessionDescriptionInit }
   | { candidate: RTCIceCandidateInit }
@@ -188,6 +189,12 @@ export function useRoomBroadcast(
       const peer = openPeer(id, session)
       peer.pc.ontrack = ({ streams, track }) => {
         if (peers.get(id) !== peer) return
+        // Playing our own mix in another tab feeds it back into system audio.
+        // Even a video track event can carry a stream containing the audio track.
+        if (localStorage.getItem(localHostKey) === id) {
+          if (track.kind === 'video') remoteStream.value = new MediaStream([track])
+          return
+        }
         // Both tracks share a stream ID. Also accept streamless browser tracks.
         const stream = streams[0] ?? remoteStream.value ?? new MediaStream()
         if (!stream.getTrackById(track.id)) stream.addTrack(track)
@@ -260,8 +267,11 @@ export function useRoomBroadcast(
       host = event.host
       clearConnections()
       if (host === self.value) {
-        if (outbound) phase.value = 'live'
-        else send({ type: 'broadcast-stop' })
+        if (outbound) {
+          // Publish the confirmed host ID before making offers to any viewers.
+          localStorage.setItem(localHostKey, self.value)
+          phase.value = 'live'
+        } else send({ type: 'broadcast-stop' })
       } else {
         // A previous stop acknowledgement can arrive while a new picker is open.
         if (!host && phase.value === 'starting') return
