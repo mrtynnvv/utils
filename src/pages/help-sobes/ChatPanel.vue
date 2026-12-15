@@ -1,6 +1,6 @@
 <template>
   <div class="panel">
-    <section :aria-labelledby="channel + '-title'" @paste="channel !== 'system' && paste($event)">
+    <section :aria-labelledby="channel + '-title'" @paste="paste">
       <header>
         <h2 :id="channel + '-title'" class="t-title">{{ title }}</h2>
         <AuthorLabel
@@ -126,7 +126,7 @@
         :classify-question="classifyQuestion"
         :send-automatic-question="postAutomatic"
         :connected="connected"
-        :busy="busy"
+        :busy="busy || sending"
         :disabled="disabled"
         :collapsed="collapsed"
         v-slot="{ text }"
@@ -136,7 +136,7 @@
           <p class="body">{{ text }}</p>
         </div>
       </AutoAnswers>
-      <form v-if="channel !== 'system'" @submit.prevent="submit()">
+      <form @submit.prevent="submit()">
         <textarea
           ref="input"
           v-model="draft"

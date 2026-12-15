@@ -262,6 +262,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 
 import ChatPanel from './ChatPanel.vue'
+import type { QuestionDecision } from './interviewQuestions'
 import RoomBroadcast from './RoomBroadcast.vue'
 import RoomSplit from './RoomSplit.vue'
 import { type Channel, useRoom } from './useRoom'
@@ -398,7 +399,7 @@ const panels = computed(
       {
         channel: 'system',
         title: 'Автоответы',
-        placeholder: undefined,
+        placeholder: 'Контекст или вопрос для ИИ',
         messages: systemMessages.value,
         busy: systemBusy.value,
         peers: systemPeerSelections.value,
@@ -587,25 +588,30 @@ async function classifyQuestion(
   text: string,
   signal: AbortSignal,
   continuation?: string,
-) {
+): Promise<QuestionDecision> {
   // The answer model can resolve an explicit follow-up against the preceding room turn.
   if (
     !continuation &&
     systemMessages.value.length &&
     /^(?:а\s+)?(?:почему|зачем)\?$/iu.test(text)
   )
-    return 'answer' as const
+    return { decision: 'answer' as const, question: text }
   const response = await request('/question-boundary', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ text, continuation }),
     signal,
   })
-  const decision: unknown = (await response.json())?.decision
-  if (continuation && decision === 'separate') return decision
-  if (decision !== 'answer' && decision !== 'wait' && decision !== 'ignore')
-    throw new Error('Сервер не вернул решение по вопросу.')
-  return decision
+  const body = await response.json()
+  const decision: unknown = body?.decision
+  const question =
+    typeof body?.question === 'string' ? body.question.trim() : undefined
+  if (continuation && decision === 'separate')
+    return { decision: 'separate' as const }
+  if (decision === 'ignore') return { decision: 'ignore' as const }
+  if (decision === 'answer' || decision === 'wait')
+    return { decision, question }
+  throw new Error('Сервер не вернул решение по вопросу.')
 }
 
 async function sendAutomaticQuestion(text: string) {
