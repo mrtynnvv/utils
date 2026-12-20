@@ -216,7 +216,7 @@ export function useDictation(
         numberOfOutputs: 0,
         channelCount: 1,
         channelCountMode: 'explicit',
-        processorOptions: { detectPauses: display && !!boundaries },
+        processorOptions: { detectPauses: !!boundaries },
       })
       current.recorder = recorder
       recorder.port.onmessage = ({
