@@ -24,6 +24,7 @@
           aria-relevant="additions"
           aria-labelledby="work-title"
           tabindex="0"
+          @scroll.passive="updatePinnedState"
         >
           <article
             v-for="card in cards"
@@ -496,25 +497,37 @@ function updateStoredMemory(nextMemory: string) {
   }
 }
 
-function isNearBottom() {
+let pinnedToBottom = true
+let logResizeObserver: ResizeObserver | undefined
+
+function updatePinnedState() {
   const box = log.value
-  return !box || box.scrollHeight - box.scrollTop - box.clientHeight <= 40
+  if (!box) return
+  pinnedToBottom = box.scrollHeight - box.scrollTop - box.clientHeight <= 56
 }
 
-async function scrollToBottom(force = false) {
-  const stick = force || isNearBottom()
-  if (!stick) return
+function scrollLogToEnd() {
+  const box = log.value
+  if (!box) return
+  box.scrollTop = box.scrollHeight
+  pinnedToBottom = true
+}
+
+async function scrollToBottom() {
   await nextTick()
-  if (log.value) log.value.scrollTop = log.value.scrollHeight
+  scrollLogToEnd()
+  if (typeof window !== 'undefined' && window.requestAnimationFrame) {
+    window.requestAnimationFrame(scrollLogToEnd)
+  }
 }
 
-function pushCards(incoming: WorkCard[], forceScroll = false) {
+function pushCards(incoming: WorkCard[]) {
   if (!incoming.length) return
   const existing = new Set(cards.value.map((item) => item.id))
   const fresh = incoming.filter((item) => !existing.has(item.id))
   if (!fresh.length) return
   cards.value = [...cards.value, ...fresh]
-  void scrollToBottom(forceScroll)
+  void scrollToBottom()
 }
 
 const monitor = createCallMonitor({
@@ -548,14 +561,21 @@ const monitor = createCallMonitor({
 })
 
 async function transcribeAudio(audio: Blob, signal: AbortSignal) {
-  const body = new FormData()
-  body.append('file', audio, 'dictation.wav')
-  const result = await apiRequest<{ text: string }>('/transcriptions', {
-    method: 'POST',
-    body,
-    signal,
-  })
-  return result.text
+  for (let attempt = 0; ; attempt++) {
+    const body = new FormData()
+    body.append('file', audio, 'dictation.wav')
+    try {
+      const result = await apiRequest<{ text: string }>('/transcriptions', {
+        method: 'POST',
+        body,
+        signal,
+      })
+      return result.text
+    } catch (error) {
+      if (signal.aborted || attempt >= 1) throw error
+      await new Promise((resolve) => window.setTimeout(resolve, 400))
+    }
+  }
 }
 
 const pcDictation = useDictation(
@@ -640,7 +660,7 @@ async function nudgeNow() {
       body: JSON.stringify({}),
     })
     updateStoredMemory(result.projectMemory)
-    pushCards(result.cards, true)
+    pushCards(result.cards)
   } catch (cause) {
     runtimeError.value =
       cause instanceof Error ? cause.message : 'Не удалось получить подсказку.'
@@ -672,7 +692,7 @@ async function submitManual() {
     })
     manualDraft.value = ''
     updateStoredMemory(result.projectMemory)
-    pushCards(result.cards, true)
+    pushCards(result.cards)
   } catch (cause) {
     runtimeError.value =
       cause instanceof Error ? cause.message : 'Не удалось отправить запрос.'
@@ -751,7 +771,7 @@ async function loadInitial() {
     saved.value = snapshot
     cards.value = snapshot.cards
     turns.value = snapshot.turns
-    void scrollToBottom(true)
+    void scrollToBottom()
   } catch (cause) {
     runtimeError.value =
       cause instanceof Error
@@ -763,10 +783,17 @@ async function loadInitial() {
 }
 
 onMounted(() => {
+  if (typeof ResizeObserver !== 'undefined' && log.value) {
+    logResizeObserver = new ResizeObserver(() => {
+      if (pinnedToBottom) scrollLogToEnd()
+    })
+    logResizeObserver.observe(log.value)
+  }
   void loadInitial()
 })
 
 onUnmounted(() => {
+  logResizeObserver?.disconnect()
   monitor.stop()
 })
 </script>
@@ -900,11 +927,17 @@ header {
 
 .card {
   background: var(--room-raised);
+  border: 1px solid transparent;
   border-inline-start: 3px solid var(--room-accent);
   border-radius: 8px;
   display: grid;
   gap: 4px;
   padding: 6px 10px;
+
+  &:last-child {
+    border-color: var(--room-field-border);
+    border-inline-start-width: 3px;
+  }
 
   &.correction {
     background: var(--room-own);

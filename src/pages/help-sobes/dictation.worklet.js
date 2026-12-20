@@ -27,7 +27,7 @@ class DictationProcessor extends AudioWorkletProcessor {
     if (!input?.length) return true
     let energy = 0
     for (const value of input) energy += value * value
-    const audible = energy / input.length > 0.006 ** 2
+    const audible = energy / input.length > 0.0025 ** 2
 
     this.frames.push(input.slice())
     this.length += input.length
@@ -40,17 +40,20 @@ class DictationProcessor extends AudioWorkletProcessor {
       this.voicedRun = 0
       this.silence += input.length
     } else {
-      // Оставляем начало тихих слогов, но не отправляем тишину провайдеру.
-      while (this.length > sampleRate * 0.2 && this.frames.length > 1)
+      // Оставляем запас перед началом тихих согласных, не накапливая долгую тишину.
+      while (this.length > sampleRate * 0.35 && this.frames.length > 1)
         this.length -= this.frames.shift().length
     }
 
     if (
-      this.silence >= sampleRate * 0.6 ||
-      (this.length >= sampleRate * 4 && this.silence >= sampleRate * 0.12) ||
-      this.length >= sampleRate * 7
-    )
-      this.flush()
+      this.silence >= sampleRate * 0.65 ||
+      (this.length >= sampleRate * 6 && this.silence >= sampleRate * 0.28) ||
+      (this.length >= sampleRate * 10 && this.silence >= sampleRate * 0.18)
+    ) {
+      this.flush(false)
+    } else if (this.length >= sampleRate * 14) {
+      this.flush(this.silence < sampleRate * 0.15)
+    }
 
     if (this.detectPauses) {
       if (audible) {
@@ -67,11 +70,13 @@ class DictationProcessor extends AudioWorkletProcessor {
     return true
   }
 
-  flush() {
+  flush(keepTail = false) {
     // У отдельных щелчков клавиатуры нет протяжённого звука, как у короткого слова.
+    const tail = []
+    let tailLength = 0
     if (
-      this.voiced >= sampleRate * 0.1 &&
-      this.longestRun >= sampleRate * 0.045
+      this.voiced >= sampleRate * 0.12 &&
+      this.longestRun >= sampleRate * 0.05
     ) {
       const phrase = new Float32Array(this.length)
       let offset = 0
@@ -79,10 +84,21 @@ class DictationProcessor extends AudioWorkletProcessor {
         phrase.set(frame, offset)
         offset += frame.length
       }
+      if (keepTail) {
+        for (
+          let i = this.frames.length - 1;
+          i >= 0 && tailLength < sampleRate * 0.25;
+          i--
+        ) {
+          tail.unshift(this.frames[i])
+          tailLength += this.frames[i].length
+        }
+      }
       this.port.postMessage(phrase, [phrase.buffer])
     }
-    this.frames = []
-    this.length = this.voiced = this.silence = 0
+    this.frames = tail
+    this.length = tailLength
+    this.voiced = this.silence = 0
     this.voicedRun = this.longestRun = 0
   }
 }

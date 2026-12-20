@@ -29,13 +29,22 @@ function encodeWav(samples: Float32Array, sourceRate: number) {
   label(36, 'data')
   view.setUint32(40, length * 2, true)
   let start = 0
+  const downsampled = new Float32Array(length)
+  let peak = 0
   for (let i = 0; i < length; i++) {
     const end = Math.floor((i + 1) * ratio)
     let sum = 0
     for (let j = start; j < end; j++) sum += samples[j]!
-    const value = Math.max(-1, Math.min(1, sum / (end - start)))
-    view.setInt16(44 + i * 2, value * (value < 0 ? 32768 : 32767), true)
+    const sample = sum / (end - start)
+    downsampled[i] = sample
+    const abs = Math.abs(sample)
+    if (abs > peak) peak = abs
     start = end
+  }
+  const gain = peak >= 0.012 && peak < 0.45 ? Math.min(6, 0.55 / peak) : 1
+  for (let i = 0; i < length; i++) {
+    const value = Math.max(-1, Math.min(1, downsampled[i]! * gain))
+    view.setInt16(44 + i * 2, value * (value < 0 ? 32768 : 32767), true)
   }
   return new Blob([buffer], { type: 'audio/wav' })
 }
