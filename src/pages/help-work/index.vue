@@ -90,6 +90,15 @@
           </button>
           <button
             type="button"
+            class="screen"
+            :disabled="loading || screenAsking || asking || nudging"
+            :aria-busy="screenCapture.capturing.value || screenAsking"
+            @click="askWithScreen"
+          >
+            {{ screenAsking ? 'Экран…' : 'Экран' }}
+          </button>
+          <button
+            type="button"
             class="nudge"
             :disabled="!canNudge"
             @click="nudgeNow"
@@ -341,6 +350,7 @@ import {
   type SpeechPreview,
   type WorkSpeaker,
 } from './callMonitor'
+import { useScreenCapture } from './screenCapture'
 
 type CardKind = 'correction' | 'tech' | 'question' | 'insight' | 'answer'
 
@@ -425,7 +435,11 @@ const loading = ref(true)
 const monitorBusy = ref(false)
 const asking = ref(false)
 const nudging = ref(false)
-const busy = computed(() => monitorBusy.value || asking.value || nudging.value)
+const screenAsking = ref(false)
+const busy = computed(
+  () =>
+    monitorBusy.value || asking.value || nudging.value || screenAsking.value,
+)
 
 const runtimeError = ref('')
 const settingsError = ref('')
@@ -481,6 +495,9 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   if (!response.ok) {
     if (response.status === 413 && path === '/transcriptions') {
       throw new Error('Аудиофрагмент слишком большой.')
+    }
+    if (response.status === 413 && path === '/ask') {
+      throw new Error('Снимок экрана превышает допустимый размер 4 МБ.')
     }
     const body = await response.json().catch(() => null)
     throw new Error(body?.message || body?.error || 'Сервер отклонил запрос.')
@@ -612,11 +629,19 @@ const visibleError = computed(
     runtimeError.value,
 )
 
+const screenCapture = useScreenCapture([
+  '.work .panel',
+  '.work .controls .toggle',
+  '.work .controls .nudge',
+  '.work .send',
+])
+
 const canNudge = computed(
   () =>
     !loading.value &&
     !nudging.value &&
     !asking.value &&
+    !screenAsking.value &&
     (turns.value.length > 0 ||
       !!preview.value ||
       !!saved.value?.settings.callGoal.trim() ||
@@ -666,6 +691,36 @@ async function nudgeNow() {
       cause instanceof Error ? cause.message : 'Не удалось получить подсказку.'
   } finally {
     nudging.value = false
+  }
+}
+
+async function askWithScreen() {
+  if (loading.value || screenAsking.value || asking.value || nudging.value)
+    return
+  screenAsking.value = true
+  runtimeError.value = ''
+  try {
+    const screenshot = await screenCapture.captureWorkspaceBlob()
+    await monitor.flushNow()
+    const note = manualDraft.value.trim()
+    const body = new FormData()
+    body.append('image', screenshot, 'screen.webp')
+    if (note) body.append('text', note)
+    const result = await apiRequest<{
+      cards: WorkCard[]
+      projectMemory: string
+    }>('/ask', {
+      method: 'POST',
+      body,
+    })
+    if (note) manualDraft.value = ''
+    updateStoredMemory(result.projectMemory)
+    pushCards(result.cards)
+  } catch (cause) {
+    runtimeError.value =
+      cause instanceof Error ? cause.message : 'Не удалось разобрать экран.'
+  } finally {
+    screenAsking.value = false
   }
 }
 
@@ -1036,20 +1091,23 @@ header {
 
 .controls {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
 .toggle,
+.screen,
 .nudge {
   border: 0;
   border-radius: 8px;
   color: var(--room-on-accent);
   cursor: pointer;
-  flex: 1;
+  flex: 1 1 auto;
   font-size: $size-comment;
   font-weight: $weight-title;
   min-height: 34px;
   padding-inline: 8px;
+  white-space: nowrap;
 
   &:disabled {
     cursor: default;
@@ -1063,6 +1121,12 @@ header {
   &.active {
     background: var(--room-offline);
   }
+}
+
+.screen {
+  background: var(--room-raised);
+  border: 1px solid var(--room-field-border);
+  color: var(--room-text);
 }
 
 .nudge {
