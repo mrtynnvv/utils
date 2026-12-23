@@ -65,12 +65,6 @@ const sparkles: Sparkle[] = []
 const pickedAnswers = computed(() => resolveAnswerMap(serverState.value.answers))
 const answeredCount = computed(() => pickedAnswers.value.filter(Boolean).length)
 
-const stepLabel = computed(() => {
-  if (stage.value === 'welcome') return 'Старт 🎄'
-  if (stage.value === 'done') return 'Готово ✨'
-  return `Вопрос ${stage.value + 1} / ${SANTA_QUESTIONS.length}`
-})
-
 const progressPercent = computed(() => {
   if (stage.value === 'welcome') return 8
   if (stage.value === 'done') return 100
@@ -214,6 +208,28 @@ async function handleStart() {
     })
   } catch {
     error.value = 'Связь мигнула — нажми «Далее» ещё раз.'
+  } finally {
+    saving.value = false
+  }
+}
+
+async function handleBack() {
+  if (saving.value || stage.value === 'welcome') return
+  window.clearTimeout(typingTimer)
+  isTyping.value = false
+  saving.value = true
+  error.value = ''
+  try {
+    const response = await fetch(`${apiUrl}/back`, { method: 'POST' })
+    if (!response.ok) throw new Error('HTTP ' + response.status)
+    const data = (await response.json()) as SantaState
+    serverState.value = data
+    const derived = deriveStageAndMessages(data)
+    stage.value = derived.stage
+    messages.value = derived.messages
+    scrollChatToBottom()
+  } catch {
+    error.value = 'Не удалось вернуться на шаг назад — попробуй ещё раз.'
   } finally {
     saving.value = false
   }
@@ -545,7 +561,15 @@ onUnmounted(() => {
               <p class="header-sub">новогодний почтальон</p>
             </div>
           </div>
-          <span class="status-pill" data-tone="active">{{ stepLabel }}</span>
+          <button
+            v-if="stage !== 'welcome'"
+            type="button"
+            class="back-pill"
+            :disabled="saving"
+            @click="handleBack"
+          >
+            ← Назад
+          </button>
         </header>
 
         <div class="progress-track" aria-hidden="true">
@@ -826,6 +850,37 @@ onUnmounted(() => {
   background: rgba(16, 185, 129, 0.24);
   color: #86efac;
   border-color: rgba(74, 222, 128, 0.4);
+}
+
+.back-pill {
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  background: rgba(251, 191, 36, 0.16);
+  color: #fde68a;
+  border: 1px solid rgba(251, 191, 36, 0.38);
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease, opacity 0.15s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+@media (hover: hover) {
+  .back-pill:hover:not(:disabled) {
+    background: rgba(251, 191, 36, 0.26);
+    border-color: rgba(253, 224, 71, 0.6);
+  }
+}
+
+.back-pill:active:not(:disabled) {
+  transform: scale(0.96);
+  background: rgba(251, 191, 36, 0.3);
+}
+
+.back-pill:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
 .progress-track {

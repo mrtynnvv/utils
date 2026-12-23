@@ -48,4 +48,12 @@ test('reaches done stage with final message and formats summary when all 5 answe
   assert.match(summary, /1\) Чем бы согрелся этой зимой\?/)
   assert.match(summary, /а\) Плед/)
   assert.match(summary, /г\) Полный сюрприз/)
+
+  // Rolling back last answer from done returns cleanly to question 5
+  const rolledBackFromDone = deriveStageAndMessages({
+    ...state,
+    answers: state.answers.slice(0, 4),
+  })
+  assert.equal(rolledBackFromDone.stage, 4)
+  assert.equal(rolledBackFromDone.messages.at(-1)?.text, `5) ${SANTA_QUESTIONS[4].title}`)
 })
