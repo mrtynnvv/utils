@@ -25,6 +25,7 @@ export default defineConfig({
             source: html.replaceAll('"./assets/', '"../assets/'),
           })
         }
+        delete bundle['index.html']
       },
     },
   ],

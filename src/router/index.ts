@@ -1,5 +1,4 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import HomePage from '../pages/HomePage.vue'
 import { pages } from './pages'
 
 // The same build can be served at the domain root or under a project path.
@@ -10,20 +9,12 @@ const base = import.meta.env.DEV
 
 export const router = createRouter({
   history: createWebHistory(base),
-  routes: [
-    {
-      path: '/',
-      alias: '/index.html',
-      component: HomePage,
-      meta: { title: 'Утилиты' },
-    },
-    ...pages.map(({ slug, title }) => ({
-      path: '/' + slug,
-      alias: ['/' + slug + '.html', '/' + slug + '/index.html'],
-      component: () => import(`../pages/${slug}/index.vue`),
-      meta: { title },
-    })),
-  ],
+  routes: pages.map(({ slug, title }) => ({
+    path: '/' + slug,
+    alias: ['/' + slug + '.html', '/' + slug + '/index.html'],
+    component: () => import(`../pages/${slug}/index.vue`),
+    meta: { title },
+  })),
   scrollBehavior: (_to, _from, savedPosition) => savedPosition ?? { top: 0 },
 })
 
