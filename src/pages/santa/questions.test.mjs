@@ -45,9 +45,9 @@ test('reaches done stage with final message and formats summary when all 5 answe
   assert.equal(res.messages.at(-1)?.text, FINAL_TEXT)
 
   const summary = formatAnswersSummary(state)
-  assert.match(summary, /1\) Чем бы согрелся этой зимой\?/)
-  assert.match(summary, /а\) Плед/)
-  assert.match(summary, /г\) Полный сюрприз/)
+  assert.match(summary, /1\. Чем бы согрелся этой зимой\?/)
+  assert.match(summary, /→ Плед/)
+  assert.match(summary, /→ Полный сюрприз/)
 
   // Rolling back last answer from done returns cleanly to question 5
   const rolledBackFromDone = deriveStageAndMessages({

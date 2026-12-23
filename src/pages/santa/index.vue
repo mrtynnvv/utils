@@ -254,7 +254,7 @@ async function handleOptionPick(option: SantaOption) {
       {
         id: `a-${currentIdx}`,
         role: 'user',
-        text: `${option.key}) ${option.text} ${option.emoji}`,
+        text: `${option.text} ${option.emoji}`,
       },
     ]
     scrollChatToBottom()
@@ -526,7 +526,7 @@ onUnmounted(() => {
               <p class="answer-question">{{ q.title }}</p>
               <div v-if="pickedAnswers[idx]" class="answer-value">
                 <span>{{ pickedAnswers[idx]!.emoji }}</span>
-                <span>{{ pickedAnswers[idx]!.key }}) {{ pickedAnswers[idx]!.text }}</span>
+                <span>{{ pickedAnswers[idx]!.text }}</span>
               </div>
               <div v-else class="answer-empty">Пока без ответа...</div>
             </article>
@@ -630,9 +630,8 @@ onUnmounted(() => {
               :disabled="saving"
               @click="handleOptionPick(opt)"
             >
-              <span class="option-key">{{ opt.key }}</span>
-              <span class="option-label">{{ opt.text }}</span>
               <span class="option-emoji">{{ opt.emoji }}</span>
+              <span class="option-label">{{ opt.text }}</span>
             </button>
           </div>
 
@@ -1106,21 +1105,6 @@ onUnmounted(() => {
 .option-btn:disabled {
   opacity: 0.65;
   cursor: default;
-}
-
-.option-key {
-  width: 25px;
-  height: 25px;
-  border-radius: 8px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 12px;
-  font-weight: 700;
-  flex-shrink: 0;
-  background: rgba(251, 191, 36, 0.2);
-  color: #fde047;
-  border: 1px solid rgba(251, 191, 36, 0.36);
 }
 
 .option-label {

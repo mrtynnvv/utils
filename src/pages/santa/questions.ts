@@ -148,7 +148,7 @@ export function deriveStageAndMessages(state: SantaState): {
     messages.push({
       id: `a-${idx}`,
       role: 'user',
-      text: `${answer.key}) ${answer.text} ${answer.emoji}`,
+      text: `${answer.text} ${answer.emoji}`,
     })
   }
 
@@ -166,8 +166,8 @@ export function formatAnswersSummary(state: SantaState): string {
   const lines = ['🎅 Ответы Артура (Тайный Пагасян):', '']
   SANTA_QUESTIONS.forEach((question, idx) => {
     const ans = picked[idx]
-    lines.push(`${idx + 1}) ${question.title}`)
-    lines.push(`   → ${ans ? `${ans.key}) ${ans.text} ${ans.emoji}` : 'пока нет ответа'}`)
+    lines.push(`${idx + 1}. ${question.title}`)
+    lines.push(`   → ${ans ? `${ans.text} ${ans.emoji}` : 'пока нет ответа'}`)
   })
   return lines.join('\n')
 }
