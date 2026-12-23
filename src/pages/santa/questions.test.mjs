@@ -25,7 +25,7 @@ test('resumes at next unanswered question after partial completion', () => {
     ],
   })
   assert.equal(res.stage, 2)
-  assert.equal(res.messages.at(-1)?.text, `3) ${SANTA_QUESTIONS[2].title}`)
+  assert.equal(res.messages.at(-1)?.text, SANTA_QUESTIONS[2].title)
 })
 
 test('reaches done stage with final message and formats summary when all 5 answered', () => {
@@ -55,5 +55,5 @@ test('reaches done stage with final message and formats summary when all 5 answe
     answers: state.answers.slice(0, 4),
   })
   assert.equal(rolledBackFromDone.stage, 4)
-  assert.equal(rolledBackFromDone.messages.at(-1)?.text, `5) ${SANTA_QUESTIONS[4].title}`)
+  assert.equal(rolledBackFromDone.messages.at(-1)?.text, SANTA_QUESTIONS[4].title)
 })

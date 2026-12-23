@@ -202,7 +202,7 @@ async function handleStart() {
           id: 'q-0',
           role: 'bot',
           badge: `Вопрос 1 из ${SANTA_QUESTIONS.length} ${q.icon}`,
-          text: `1) ${q.title}`,
+          text: q.title,
         },
       ]
     })
@@ -270,7 +270,7 @@ async function handleOptionPick(option: SantaOption) {
             id: `q-${nextIdx}`,
             role: 'bot',
             badge: `Вопрос ${nextIdx + 1} из ${SANTA_QUESTIONS.length} ${nextQ.icon}`,
-            text: `${nextIdx + 1}) ${nextQ.title}`,
+            text: nextQ.title,
           },
         ]
       })

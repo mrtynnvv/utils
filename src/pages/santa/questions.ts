@@ -33,7 +33,7 @@ export interface ChatBubble {
 }
 
 export const WELCOME_BADGE = 'Привет, Артур! ✨'
-export const WELCOME_TEXT = 'тайный Пагасян🎅 ответь на пару вопросов?'
+export const WELCOME_TEXT = 'Тайный Пагасян 🎅 Ответь на пару вопросов?'
 export const FINAL_BADGE = 'Новогодний штаб 🎅✨'
 export const FINAL_TEXT =
   'Записал! 🎅 Твои ответы улетели в новогодний штаб. Жди подарок под ёлкой! 🎄🎁'
@@ -139,7 +139,7 @@ export function deriveStageAndMessages(state: SantaState): {
       id: `q-${idx}`,
       role: 'bot',
       badge: `Вопрос ${idx + 1} из ${SANTA_QUESTIONS.length} ${question.icon}`,
-      text: `${idx + 1}) ${question.title}`,
+      text: question.title,
     })
     const answer = picked[idx]
     if (!answer) {
